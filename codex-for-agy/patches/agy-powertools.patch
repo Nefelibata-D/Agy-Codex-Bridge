@@ -1,5 +1,5 @@
 diff --git a/lib/companion-adapter-bridge.mjs b/lib/companion-adapter-bridge.mjs
-index 6d30c1a..1ceae0a 100644
+index 6d30c1a..8e56102 100644
 --- a/lib/companion-adapter-bridge.mjs
 +++ b/lib/companion-adapter-bridge.mjs
 @@ -393,6 +393,7 @@ export async function runCompanionAdapterExec({
@@ -81,7 +81,7 @@ index 6d30c1a..1ceae0a 100644
 +  sessionId = '',
 +  cwd = process.cwd(),
 +  env = process.env,
-+  timeoutMs = 5_000,
++  timeoutMs = 15_000,
 +  spawnFn = spawn,
 +  platform = process.platform
 +} = {}) {
@@ -116,7 +116,7 @@ index 6d30c1a..1ceae0a 100644
 +    const timer = setTimeout(() => {
 +      termination.terminate();
 +      done(-1);
-+    }, Math.min(10_000, Math.max(1000, Number(timeoutMs) || 5_000)));
++    }, Math.min(20_000, Math.max(1000, Number(timeoutMs) || 15_000)));
 +    timer.unref?.();
 +    child.once('error', () => done(-1));
 +    child.once('close', done);
@@ -158,7 +158,7 @@ index 1e9232d..2202ba3 100644
        permissions: Array.isArray(adapter.capabilities?.permissions) ? [...adapter.capabilities.permissions] : ['read-only']
      }
 diff --git a/lib/external-agent.mjs b/lib/external-agent.mjs
-index c1742df..c3a2ade 100644
+index c1742df..8803819 100644
 --- a/lib/external-agent.mjs
 +++ b/lib/external-agent.mjs
 @@ -1,6 +1,7 @@
@@ -365,7 +365,7 @@ index c1742df..c3a2ade 100644
            } catch {}
          }
        } catch {}
-@@ -6600,13 +6695,18 @@ export function createExternalAgentService({
+@@ -6600,13 +6695,20 @@ export function createExternalAgentService({
  
      let removedFile = false;
      const fp = sessionFilePath(dataDir, cleanId);
@@ -380,11 +380,13 @@ index c1742df..c3a2ade 100644
 +    liveSessions.delete(cleanId);
 +    activeSteerHandlers.delete(cleanId);
      cleanupAbortMarkers([cleanId]);
-+    cascadeDeleteCompanionThread(deletedRecord);
++    const recentEntry = snap.recent.find(r => r.sessionId === cleanId) || null;
++    const cascadeTarget = deletedRecord?.adapterSessionId ? deletedRecord : (recentEntry || deletedRecord);
++    cascadeDeleteCompanionThread(cascadeTarget);
  
      return {
        ok: true,
-@@ -6617,6 +6717,50 @@ export function createExternalAgentService({
+@@ -6617,6 +6719,50 @@ export function createExternalAgentService({
      };
    }
  
@@ -435,7 +437,7 @@ index c1742df..c3a2ade 100644
    function abortWorker({ sessionId } = {}) {
      const cleanId = typeof sessionId === 'string' ? sessionId.trim() : '';
      if (!isValidSessionId(cleanId)) {
-@@ -6710,6 +6854,7 @@ export function createExternalAgentService({
+@@ -6710,6 +6856,7 @@ export function createExternalAgentService({
      getSessionDetail,
      clearRecentWorkers,
      deleteSession,
@@ -537,7 +539,7 @@ index d55023b..88c569d 100644
        if (!sends.length) return Promise.resolve();
        let cleanupTimer;
 diff --git a/lib/native-panels.js b/lib/native-panels.js
-index f164678..bcef04e 100644
+index f164678..02b4871 100644
 --- a/lib/native-panels.js
 +++ b/lib/native-panels.js
 @@ -268,6 +268,8 @@
@@ -946,7 +948,34 @@ index f164678..bcef04e 100644
            showFinal&&h(NativeSubagentMarkdown,{markdown:finalText,className:'pt-subws-md',testId:`agy-subws-final-${ti}`}),
            turn?.error&&h('div',{className:'pt-proxy-feedback','data-tone':'error',role:'alert','data-testid':`agy-subws-turn-error-${ti}`},String(turn.error)),
            renderChangedFilesCard(turn?.touchedFiles,String(ti)));
-@@ -4130,8 +4231,8 @@
+@@ -4054,6 +4155,26 @@
+           h('div',{className:'pt-subws-head-left','data-testid':'agy-ext-subagent-title'},
+             h('h1',{className:'pt-subws-title','data-testid':'agy-subws-title','data-pt-tip':roleTitle,'data-pt-tip-place':'bottom'},roleTitle)),
+           h('div',{className:'pt-subws-head-right'},
++            selectedId&&!isRunning&&typeof env.deleteExternalWorker==='function'&&h(Uy,{
++              variant:'ghost',
++              size:'icon',
++              type:'button',
++              className:'pt-subws-icon-btn',
++              'aria-label':text('删除会话（同步删除 Codex 对话）','Delete session (cascade delete Codex thread)'),
++              'data-pt-tip':text('删除会话（同步删除 Codex 对话）','Delete session (cascade delete Codex thread)'),
++              'data-pt-tip-place':'bottom',
++              'data-testid':'agy-ext-subagent-delete',
++              onClick:async()=>{
++                const sid=selectedId;
++                const res=await env.deleteExternalWorker(sid).catch(()=>({ok:false}));
++                if(res?.ok!==false){
++                  const remaining=allItems.filter(it=>String(it?.sessionId||'')!==sid);
++                  if(remaining.length>0)selectSession(String(remaining[0].sessionId));
++                  else selectSession('');
++                  if(typeof env.refreshExternalWorkers==='function')void env.refreshExternalWorkers(scopedConvId);
++                }
++              }
++            },icon('delete',15,{'aria-hidden':true})),
+             h(Uy,{
+               variant:'ghost',
+               size:'sm',
+@@ -4130,8 +4251,8 @@
                        sessionFiles.length>0&&renderChangedFilesCard(sessionFiles,'session'),
                        isLoadingDetail
                          ?renderDetailLoading()
@@ -957,7 +986,7 @@ index f164678..bcef04e 100644
              h('div',{className:'pt-subws-composer-wrap pt-subws-composer-inner'},
                h('div',{className:'pt-subws-composer'},
                  clearState.error&&h('div',{className:'pt-proxy-feedback','data-tone':'error',role:'alert','data-testid':'agy-subws-clear-error'},clearState.error),
-@@ -4152,9 +4253,13 @@
+@@ -4152,9 +4273,13 @@
                    className:'pt-subws-input',
                    rows:1,
                    value:draft,
@@ -974,7 +1003,7 @@ index f164678..bcef04e 100644
                    'data-testid':'agy-ext-subagent-input',
                    onChange:e=>{
                      setDraft(e?.target?.value??'');
-@@ -4194,17 +4299,29 @@
+@@ -4194,17 +4319,29 @@
                        onClick:()=>{void handleCopyResume();}
                      },icon(copiedResume?'check':'terminal',15,{'aria-hidden':true})),
                      isSelectedRunning
@@ -1016,7 +1045,7 @@ index f164678..bcef04e 100644
                            variant:'primary',
                            size:'icon',
 diff --git a/lib/native-ui.js b/lib/native-ui.js
-index 25abcd7..ea3d3bc 100644
+index 25abcd7..5ba853a 100644
 --- a/lib/native-ui.js
 +++ b/lib/native-ui.js
 @@ -5725,7 +5725,22 @@
@@ -1042,6 +1071,40 @@ index 25abcd7..ea3d3bc 100644
        abortExternalWorker: sessionId => {
          const id = sessionId && typeof sessionId === 'object' ? String(sessionId.sessionId ?? '').trim() : String(sessionId ?? '').trim();
          return request('external.workers.abort', { sessionId: id }, 10000);
+@@ -5783,7 +5798,32 @@
+       },
+       deleteExternalWorker: sessionId => {
+         const id = sessionId && typeof sessionId === 'object' ? String(sessionId.sessionId ?? '').trim() : String(sessionId ?? '').trim();
+-        return request('external.workers.delete', { sessionId: id }, 10000);
++        return request('external.workers.delete', { sessionId: id }, 15000).then(res => {
++          if (res?.ok !== false && id) {
++            const dropId = list => (Array.isArray(list) ? list : []).filter(w => String(w?.sessionId || '') !== id);
++            for (const [cidKey, prev] of externalWorkersByConv) {
++              if (!prev) continue;
++              rememberExternalWorkersForConv(cidKey, {
++                ...prev,
++                active: dropId(prev.active),
++                recent: dropId(prev.recent)
++              });
++            }
++            if (externalWorkersSnapshot && typeof externalWorkersSnapshot === 'object') {
++              const nextActive = dropId(externalWorkersSnapshot.active || externalWorkersSnapshot.activeWorkers);
++              const nextRecent = dropId(externalWorkersSnapshot.recent || externalWorkersSnapshot.recentWorkers);
++              externalWorkersSnapshot = {
++                ...externalWorkersSnapshot,
++                active: nextActive,
++                activeWorkers: nextActive,
++                recent: nextRecent,
++                recentWorkers: nextRecent
++              };
++            }
++            notify();
++          }
++          return res;
++        });
+       },
+       openExternalSubagent, closeExternalSubagent, activateAuxSubagentTab, deactivateAuxSubagentTab, isAuxSubagentSelected, auxSubagentMeta, setAuxSubagentMeta, expandExternalSubagentFullscreen, dockExternalSubagent, selectAuxSubagent, activeAuxSubagent, getAuxPaneWidth, setAuxPaneWidth, consumeRequestedExternalSubagent, externalReturnPath, returnFromPowertools,
+       openNativeSettings, cancelAutoSwitch, openManagementTab, consumeRequestedTab, managementNavigationRevision:()=>managementNavigationRevision, isTurnRunning, navigateTurn:turn=>adapter.navigateTurn?.(turn),
 diff --git a/lib/update-manager.mjs b/lib/update-manager.mjs
 index f7c1d43..cc8e55c 100644
 --- a/lib/update-manager.mjs
