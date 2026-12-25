@@ -12,7 +12,7 @@ description: >-
 
 ## 1. Fast Path: Direct MCP Calls (No Exploration Needed)
 
-Do **not** inspect `mcp/agy-powertools_external/*.json`, `external-subagent/SKILL.md`, or `external_list_workers` before calling Codex unless you need to look up an existing `sessionId`. Call `call_mcp_tool` directly with `ServerName: "agy-powertools_external"`:
+Do **not** inspect `mcp/agy-powertools_external/*.json`, `external-subagent/SKILL.md`, or `external_list_workers` before calling Codex unless you need to look up an existing `sessionId`. **NEVER call `external_ask`** (it is ephemeral and invisible in the Subagent UI) — always use `external_worker_run`, even for quick connectivity tests or simple Q&A. Call `call_mcp_tool` directly with `ServerName: "agy-powertools_external"`:
 
 ### Start or continue a Codex worker (`external_worker_run`)
 ```json
