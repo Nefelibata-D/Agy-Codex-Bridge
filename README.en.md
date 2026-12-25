@@ -25,12 +25,14 @@ Both packages are independent and can be installed individually or together.
 
 - Node.js `>= 22.0.0`
 - OpenAI Codex Desktop / CLI (authenticated)
-- Google Antigravity CLI `agy` (authenticated, available on `PATH`)
+- **Google Antigravity CLI (`agy`)** (required for `agy-for-codex`: install the standalone `agy` CLI from https://antigravity.google/download — installing only the Antigravity Desktop App/IDE does not include `agy`; run `agy` once to sign in and verify `agy --version`)
 - Git (required when applying the `Agy Powertools` patch in `codex-for-agy`)
 
 ## Installation
 
 ### 1. Codex → Gemini (`agy-for-codex`)
+
+> **Prerequisite check**: Verify `agy --version` works in your terminal first. If not installed, download the standalone Antigravity CLI from https://antigravity.google/download and run `agy` once to sign in.
 
 ```bash
 npm install -g https://github.com/Nefelibata-D/Agy-Codex-Bridge/releases/latest/download/agy-for-codex-latest.tgz
@@ -41,7 +43,7 @@ agy-for-codex doctor
 `setup` performs:
 - Registers `[mcp_servers.agy_for_codex]` in `~/.codex/config.toml`
 - Installs the Codex skill at `~/.codex/skills/agy-for-codex/SKILL.md`
-- Creates a native `Codex (Gemini)` launcher shortcut with `--remote-debugging-port=9229`
+- Creates a native launcher shortcut (`ChatGPT (cdp)` on Windows, `Codex (Gemini)` on macOS/Linux) with `--remote-debugging-port=9229`
 
 ### 2. Antigravity → Codex (`codex-for-agy`)
 

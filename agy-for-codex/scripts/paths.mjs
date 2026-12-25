@@ -73,6 +73,7 @@ export function resolveAgyBin() {
   const candidates =
     process.platform === 'win32'
       ? [
+          path.join(process.env.LOCALAPPDATA || '', 'agy', 'bin', 'agy.exe'),
           path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Antigravity', 'bin', 'agy.exe'),
           path.join(home, '.local', 'bin', 'agy.exe')
         ]
@@ -85,6 +86,27 @@ export function resolveAgyBin() {
     if (c && fs.existsSync(c)) return c;
   }
   return 'agy';
+}
+
+export function probeAgyCli() {
+  const bin = resolveAgyBin();
+  try {
+    const out = execFileSync(bin, ['--version'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 5000,
+      windowsHide: true
+    }).trim();
+    const version = out.split(/\r?\n/)[0]?.trim() || 'installed';
+    return { ok: true, bin, version };
+  } catch (err) {
+    return {
+      ok: false,
+      bin,
+      version: null,
+      error: err?.code === 'ENOENT' ? 'not found on PATH' : err?.message || 'failed to run'
+    };
+  }
 }
 
 export function findCodexDesktopExecutable() {

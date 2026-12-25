@@ -25,12 +25,14 @@ Google Antigravity (Gemini) 与 OpenAI Codex Desktop 的跨平台双向桥接套
 
 - Node.js `>= 22.0.0`
 - OpenAI Codex Desktop / CLI（已登录）
-- Google Antigravity CLI `agy`（已登录，终端可执行）
+- **Google Antigravity CLI (`agy`)**（`agy-for-codex` 必需：需单独安装命令行工具 `agy`，仅安装 Antigravity 桌面客户端不包含 `agy`；安装页 https://antigravity.google/download ，安装后在终端运行一次 `agy` 完成登录并确认 `agy --version` 有输出）
 - Git（安装 `codex-for-agy` 的 `Agy Powertools` 补丁时需要）
 
 ## 安装
 
 ### 1. Codex → Gemini (`agy-for-codex`)
+
+> **前置检查**：先在终端执行 `agy --version` 确认已安装并登录 Antigravity CLI（未安装请先从 https://antigravity.google/download 安装并运行 `agy` 登录）。
 
 ```bash
 npm install -g https://github.com/Nefelibata-D/Agy-Codex-Bridge/releases/latest/download/agy-for-codex-latest.tgz
@@ -41,7 +43,7 @@ agy-for-codex doctor
 `setup` 执行内容：
 - 在 `~/.codex/config.toml` 注册 `[mcp_servers.agy_for_codex]`
 - 安装技能文档至 `~/.codex/skills/agy-for-codex/SKILL.md`
-- 创建桌面/应用菜单启动入口 `Codex (Gemini)`（附带 `--remote-debugging-port=9229` 启动参数）
+- 创建桌面/应用菜单启动入口（Windows 为 `ChatGPT (cdp)`，macOS/Linux 为 `Codex (Gemini)`，附带 `--remote-debugging-port=9229` 启动参数）
 
 ### 2. Antigravity → Codex (`codex-for-agy`)
 

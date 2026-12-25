@@ -10,7 +10,7 @@ import {
   getAgyCliDir,
   getCodexConfigPath,
   getStateDir,
-  resolveAgyBin
+  probeAgyCli
 } from './paths.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -172,7 +172,9 @@ function removeOsShortcut() {
   const candidates =
     process.platform === 'win32'
       ? [
+          path.join(home, 'Desktop', 'ChatGPT (cdp).lnk'),
           path.join(home, 'Desktop', 'Codex (Gemini).lnk'),
+          path.join(process.env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'ChatGPT (cdp).lnk'),
           path.join(process.env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Codex (Gemini).lnk')
         ]
       : process.platform === 'darwin'
@@ -216,10 +218,17 @@ export async function runSetup({ skipShortcut = false } = {}) {
     }
   }
 
-  const agyBin = resolveAgyBin();
-  console.log(`[setup] Antigravity CLI: ${agyBin}`);
+  const agyProbe = probeAgyCli();
+  if (agyProbe.ok) {
+    console.log(`[setup] Antigravity CLI: OK (v${agyProbe.version}, ${agyProbe.bin})`);
+  } else {
+    console.warn(`[setup] WARNING: Antigravity CLI ("agy") was NOT found (${agyProbe.error}).`);
+    console.warn('[setup]   agy-for-codex requires the standalone Antigravity CLI (`agy`) in addition to Antigravity App/IDE.');
+    console.warn('[setup]   Install it from https://antigravity.google/download, then run `agy` once to sign in and verify `agy --version`.');
+  }
   console.log(`[setup] State directory: ${getStateDir()}`);
-  console.log('[setup] Done! Launch Codex via the "Codex (Gemini)" shortcut or run "agy-for-codex launch".');
+  const shortcutName = process.platform === 'win32' ? 'ChatGPT (cdp)' : 'Codex (Gemini)';
+  console.log(`[setup] Done! Launch via the "${shortcutName}" shortcut or run "agy-for-codex launch".`);
 }
 
 export async function runUninstall({ purge = false } = {}) {
@@ -252,7 +261,9 @@ export async function runDoctor() {
   const configPath = getCodexConfigPath();
   const configExists = fs.existsSync(configPath) && /^\s*\[mcp_servers\.agy_for_codex\]/m.test(fs.readFileSync(configPath, 'utf8'));
   const codex = findCodexDesktopExecutable();
-  const agyBin = resolveAgyBin();
+  const agyProbe = probeAgyCli();
+  const agyCliDir = getAgyCliDir();
+  const agyCliDirExists = fs.existsSync(agyCliDir);
 
   let cdpOk = false;
   try {
@@ -265,13 +276,34 @@ export async function runDoctor() {
     if (r.ok) brokerHealth = await r.json();
   } catch {}
 
+  const uiBundleOk = fs.existsSync(UI_BUNDLE);
+  const issues = [];
+  if (!uiBundleOk) issues.push('UI bundle is missing (run "npm run build:ui")');
+  if (!agyProbe.ok) {
+    issues.push(
+      'Antigravity CLI ("agy") is missing — install standalone Antigravity CLI from https://antigravity.google/download, run "agy" once to sign in, and verify "agy --version" (or set AGY_BIN).'
+    );
+  } else if (!agyCliDirExists) {
+    issues.push(`Antigravity CLI config dir not initialized (${agyCliDir}) — run "agy" once to complete sign-in.`);
+  }
+  if (!codex) issues.push('Codex Desktop executable not found (set CODEX_DESKTOP_EXE)');
+  if (!configExists) issues.push(`MCP server not registered in ${configPath} (run "agy-for-codex setup")`);
+
   const rows = [
     ['Platform', `${process.platform} (${process.arch})`],
     ['Node.js', `${process.version} (${process.execPath})`],
     ['Package root', PKG_ROOT],
-    ['UI bundle', fs.existsSync(UI_BUNDLE) ? 'OK' : 'MISSING (run npm run build:ui)'],
-    ['Antigravity CLI', agyBin],
-    ['Antigravity CLI dir', getAgyCliDir()],
+    ['UI bundle', uiBundleOk ? 'OK' : 'MISSING (run npm run build:ui)'],
+    [
+      'Antigravity CLI',
+      agyProbe.ok
+        ? `OK (v${agyProbe.version}, ${agyProbe.bin})`
+        : `MISSING (${agyProbe.error}; install from https://antigravity.google/download)`
+    ],
+    [
+      'Antigravity CLI dir',
+      agyCliDirExists ? `OK (${agyCliDir})` : `NOT INITIALIZED (${agyCliDir}; run "agy" once to sign in)`
+    ],
     ['Codex Desktop', codex ? codex.appBundle || codex.path : 'NOT FOUND (set CODEX_DESKTOP_EXE)'],
     ['Codex config.toml', configExists ? `OK (${configPath})` : `NOT CONFIGURED (${configPath})`],
     ['State dir', getStateDir()],
@@ -282,6 +314,14 @@ export async function runDoctor() {
   const pad = Math.max(...rows.map(([k]) => k.length)) + 2;
   for (const [k, v] of rows) {
     console.log(`${k.padEnd(pad)}${v}`);
+  }
+
+  if (issues.length > 0) {
+    console.error(`\n[doctor] Found ${issues.length} issue(s):`);
+    for (const msg of issues) console.error(`  - ${msg}`);
+    process.exitCode = 1;
+  } else {
+    console.log('\n[doctor] All required dependencies and configs look good.');
   }
 }
 

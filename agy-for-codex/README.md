@@ -14,7 +14,7 @@
 
 ### 前置依赖
 - **Node.js >= 22**
-- **Antigravity CLI (`agy`)**：已在终端可用（`agy --version`）
+- **Google Antigravity CLI (`agy`)（必需）**：需单独安装独立 CLI（仅安装 Antigravity 桌面客户端不包含 `agy`），从 https://antigravity.google/download 安装后在终端运行一次 `agy` 完成登录，并确认 `agy --version` 有输出
 - **OpenAI Codex Desktop**
 
 ### 方式一：从压缩包（`.tgz`）全局安装（推荐分发方式）
@@ -47,7 +47,7 @@ agy-for-codex setup
 
 | 平台 | 一键启动入口 | 命令行启动 |
 | :--- | :--- | :--- |
-| **Windows** | 桌面 / 开始菜单 **`Codex (Gemini)`** 快捷方式（无黑框） | `agy-for-codex launch` |
+| **Windows** | 桌面 / 开始菜单 **`ChatGPT (cdp)`** 快捷方式（无黑框） | `agy-for-codex launch` |
 | **macOS** | `~/Applications/Codex (Gemini).app` | `agy-for-codex launch` |
 | **Linux** | 应用菜单 **`Codex (Gemini)`**（`~/.local/share/applications/codex-gemini.desktop`） | `agy-for-codex launch` |
 
