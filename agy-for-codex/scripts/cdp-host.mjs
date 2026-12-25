@@ -10,6 +10,13 @@ import { UpdateManager } from './updater.mjs';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CDP_PORT = Number(process.env.CODEX_CDP_PORT || 9229);
 const BROKER_PORT = Number(process.env.AGY_CODEX_BROKER_PORT || 18929);
+
+process.on('uncaughtException', (err) => {
+  console.error('[cdp-host] Uncaught exception:', err?.stack || err?.message || err);
+});
+process.on('unhandledRejection', (reason) => {
+  console.error('[cdp-host] Unhandled rejection:', reason?.stack || reason?.message || reason);
+});
 const EMBED_SCRIPT_PATH = path.join(__dirname, 'client-embed.js');
 const UI_DIST_DIR = path.resolve(__dirname, '..', 'ui', 'dist');
 

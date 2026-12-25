@@ -168,6 +168,30 @@ export class AgyAcpManager extends EventEmitter {
     this.proc = proc;
     this.stdoutBuf = '';
 
+    proc.stdin?.on('error', () => {});
+
+    proc.on('error', (err) => {
+      const hint =
+        err?.code === 'ENOENT'
+          ? `Antigravity CLI ("${AGY_BIN}") not found. Install standalone agy CLI from https://antigravity.google/download and run "agy" to sign in.`
+          : `Failed to start agy acp (${err?.message || err})`;
+      this.#pushGlobalLog('error', hint);
+      for (const { reject } of this.pending.values()) {
+        reject(new Error(hint));
+      }
+      this.pending.clear();
+      this.proc = null;
+      this.readyPromise = null;
+      for (const task of this.tasks.values()) {
+        if (task.status === 'running') {
+          task.status = 'failed';
+          task.error = hint;
+          task.updatedAt = Date.now();
+          this.#emitChange(task);
+        }
+      }
+    });
+
     proc.stdout.on('data', (chunk) => {
       this.stdoutBuf += chunk.toString('utf8');
       let nl;

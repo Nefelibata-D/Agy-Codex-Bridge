@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -7,9 +8,46 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BROKER_PORT = Number(process.env.AGY_CODEX_BROKER_PORT || 18929);
 const BROKER_URL = `http://127.0.0.1:${BROKER_PORT}`;
 
+function loopbackJson(pathname, { method = 'GET', body, timeoutMs = 0 } = {}) {
+  return new Promise((resolve, reject) => {
+    const payload = body !== undefined ? Buffer.from(JSON.stringify(body), 'utf8') : null;
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port: BROKER_PORT,
+        path: pathname,
+        method,
+        headers: payload
+          ? { 'Content-Type': 'application/json', 'Content-Length': String(payload.length) }
+          : undefined
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          let data = {};
+          try {
+            data = text ? JSON.parse(text) : {};
+          } catch {}
+          resolve({ ok: (res.statusCode || 0) >= 200 && (res.statusCode || 0) < 300, status: res.statusCode || 0, data });
+        });
+      }
+    );
+    req.on('error', reject);
+    if (timeoutMs > 0) {
+      req.setTimeout(timeoutMs, () => {
+        req.destroy(new Error(`Broker request timed out after ${timeoutMs}ms`));
+      });
+    }
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
 async function ensureBroker() {
   try {
-    const res = await fetch(`${BROKER_URL}/health`, { signal: AbortSignal.timeout(800) });
+    const res = await loopbackJson('/health', { timeoutMs: 1000 });
     if (res.ok) return;
   } catch {
     // Launch broker daemon
@@ -25,7 +63,7 @@ async function ensureBroker() {
   for (let i = 0; i < 20; i++) {
     await new Promise((r) => setTimeout(r, 250));
     try {
-      const res = await fetch(`${BROKER_URL}/health`, { signal: AbortSignal.timeout(800) });
+      const res = await loopbackJson('/health', { timeoutMs: 1000 });
       if (res.ok) return;
     } catch {}
   }
@@ -34,14 +72,13 @@ async function ensureBroker() {
 
 async function brokerFetch(pathname, options = {}) {
   await ensureBroker();
-  const res = await fetch(`${BROKER_URL}${pathname}`, {
+  const res = await loopbackJson(pathname, {
     method: options.method || 'GET',
-    headers: options.body ? { 'Content-Type': 'application/json' } : undefined,
-    body: options.body ? JSON.stringify(options.body) : undefined
+    body: options.body,
+    timeoutMs: options.timeoutMs || 0
   });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Broker HTTP ${res.status}`);
-  return data;
+  if (!res.ok) throw new Error(res.data?.error || `Broker HTTP ${res.status}`);
+  return res.data;
 }
 
 const MCP_INSTRUCTIONS = [
