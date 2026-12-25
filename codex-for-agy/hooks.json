@@ -1,0 +1,16 @@
+{
+  "codex-bridge-write-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./scripts/pre-tool-guard-hook.mjs",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "name": "agy-codex-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Bidirectional native bridge between Google Antigravity (Gemini) and OpenAI Codex Desktop.",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "install:codex-for-agy": "npm --prefix codex-for-agy run install:local",
+    "install:codex-for-agy:plugin": "npm --prefix codex-for-agy run install:plugin",
+    "uninstall:codex-for-agy": "npm --prefix codex-for-agy run uninstall:local",
+    "setup:codex-for-agy": "npm --prefix codex-for-agy run setup",
+    "powertools:update": "npm --prefix codex-for-agy run powertools:update",
+    "build:agy-for-codex": "npm --prefix agy-for-codex run build:ui",
+    "setup:agy-for-codex": "node agy-for-codex/bin/agy-for-codex.mjs setup",
+    "doctor:agy-for-codex": "node agy-for-codex/bin/agy-for-codex.mjs doctor",
+    "update:agy-for-codex": "node agy-for-codex/bin/agy-for-codex.mjs update",
+    "launch:agy-for-codex": "node agy-for-codex/bin/agy-for-codex.mjs launch",
+    "uninstall:agy-for-codex": "node agy-for-codex/bin/agy-for-codex.mjs uninstall",
+    "pack:agy-for-codex": "npm --prefix agy-for-codex pack"
+  }
+}

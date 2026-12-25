@@ -1,0 +1,77 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Build & pack agy-for-codex tarball
+        working-directory: agy-for-codex
+        run: |
+          pnpm --dir ui install --frozen-lockfile
+          npm pack
+          TARBALL=$(ls agy-for-codex-*.tgz | head -n 1)
+          cp "$TARBALL" ../agy-for-codex-latest.tgz
+          mv "$TARBALL" "../${TARBALL}"
+
+      - name: Pack codex-for-agy tarball
+        working-directory: codex-for-agy
+        run: |
+          npm pack
+          TARBALL=$(ls codex-for-agy-*.tgz | head -n 1)
+          cp "$TARBALL" ../codex-for-agy-latest.tgz
+          mv "$TARBALL" "../${TARBALL}"
+
+      - name: Generate release manifest.json
+        run: |
+          TAG="${GITHUB_REF_NAME:-v1.0.0}"
+          VER="${TAG#v}"
+          SHA_AGY=$(sha256sum agy-for-codex-latest.tgz | awk '{print $1}')
+          SHA_CODEX=$(sha256sum codex-for-agy-latest.tgz | awk '{print $1}')
+          cat <<EOF > manifest.json
+          {
+            "version": "${VER}",
+            "tag": "${TAG}",
+            "publishedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+            "assets": {
+              "agy-for-codex": {
+                "filename": "agy-for-codex-latest.tgz",
+                "sha256": "${SHA_AGY}"
+              },
+              "codex-for-agy": {
+                "filename": "codex-for-agy-latest.tgz",
+                "sha256": "${SHA_CODEX}"
+              }
+            }
+          }
+          EOF
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            agy-for-codex-*.tgz
+            codex-for-agy-*.tgz
+            manifest.json

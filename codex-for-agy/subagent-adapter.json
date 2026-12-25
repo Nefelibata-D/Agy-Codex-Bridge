@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "codex-appserver",
+  "displayName": "Codex App-Server",
+  "runtime": "node",
+  "entry": "scripts/powertools-adapter.mjs",
+  "defaultModel": "gpt-6.3-astra",
+  "description": {
+    "zh-CN": "通过 codex app-server (JSON-RPC 2.0) 接入本地 OpenAI Codex，支持流式思考、Project 根目录对齐、中途 turn/steer 插话与级联删除。",
+    "en": "Bridge local OpenAI Codex via codex app-server (JSON-RPC 2.0) with live streaming, project root alignment, mid-flight turn/steer, and cascade delete."
+  },
+  "capabilities": {
+    "streaming": true,
+    "resume": true,
+    "images": false,
+    "steer": true,
+    "delete": true,
+    "efforts": ["low", "medium", "high", "xhigh"],
+    "permissions": ["read-only", "workspace-write", "workspace-exec", "full-access"]
+  }
+}

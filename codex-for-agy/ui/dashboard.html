@@ -1,0 +1,747 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Codex Bridge</title>
+  <style>
+    :root {
+      --bg: #ffffff;
+      --surface: #f8f9fa;
+      --surface-hover: #f1f3f5;
+      --border: #e5e7eb;
+      --text: #111827;
+      --muted: #52525b;
+      --subtle: #71717a;
+      --code-bg: #f3f4f6;
+      --code-text: #1f2937;
+      --accent: #111827;
+      --accent-fg: #ffffff;
+      --ok: #15803d;
+      --ok-bg: #f0fdf4;
+      --warn: #b45309;
+      --warn-bg: #fffbeb;
+      --err: #b91c1c;
+      --err-bg: #fef2f2;
+      --run: #1d4ed8;
+      --run-bg: #eff6ff;
+      --diff-add: #15803d;
+      --diff-del: #b91c1c;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f1115;
+        --surface: #161920;
+        --surface-hover: #1d212b;
+        --border: #262b36;
+        --text: #eceef2;
+        --muted: #9ca3af;
+        --subtle: #7c8496;
+        --code-bg: #1e232e;
+        --code-text: #93c5fd;
+        --accent: #f3f4f6;
+        --accent-fg: #111317;
+        --ok: #4ade80;
+        --ok-bg: #052e16;
+        --warn: #fbbf24;
+        --warn-bg: #451a03;
+        --err: #f87171;
+        --err-bg: #450a0a;
+        --run: #60a5fa;
+        --run-bg: #172554;
+        --diff-add: #4ade80;
+        --diff-del: #f87171;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+      font-size: 14px;
+      line-height: 1.55;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 14px;
+    }
+    .title-group h1 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 600;
+    }
+    .workspace-path {
+      font-size: 13px;
+      color: var(--muted);
+      margin-top: 2px;
+      word-break: break-all;
+    }
+    .toolbar {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    button {
+      height: 30px;
+      padding: 0 11px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      border-radius: 6px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    button:hover { background: var(--surface-hover); }
+    button.primary {
+      background: var(--accent);
+      color: var(--accent-fg);
+      border-color: var(--accent);
+    }
+    button.danger {
+      color: var(--err);
+      border-color: var(--border);
+    }
+    button.danger:hover {
+      background: var(--err-bg);
+      border-color: var(--err);
+    }
+    .tabs {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 14px;
+    }
+    .tab.active {
+      background: var(--accent);
+      color: var(--accent-fg);
+      border-color: var(--accent);
+    }
+    .summary-bar {
+      display: flex;
+      gap: 18px;
+      flex-wrap: wrap;
+      padding: 8px 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      margin-bottom: 14px;
+      font-size: 13px;
+      font-variant-numeric: tabular-nums;
+    }
+    .summary-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--muted);
+    }
+    .summary-item strong {
+      color: var(--text);
+      font-weight: 600;
+    }
+    .list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .row {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      cursor: pointer;
+      transition: background 120ms ease, border-color 120ms ease;
+    }
+    .row:hover { background: var(--surface); }
+    .row.selected {
+      background: var(--surface);
+      border-color: var(--accent);
+    }
+    .row-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .row-title {
+      font-size: 14px;
+      font-weight: 500;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 500;
+      flex-shrink: 0;
+    }
+    .badge-running, .badge-queued { color: var(--run); background: var(--run-bg); }
+    .badge-waiting_input { color: var(--warn); background: var(--warn-bg); }
+    .badge-completed { color: var(--ok); background: var(--ok-bg); }
+    .badge-failed, .badge-cancelled { color: var(--err); background: var(--err-bg); }
+    .row-meta {
+      font-size: 13px;
+      color: var(--muted);
+      margin-top: 4px;
+      display: flex;
+      gap: 14px;
+      flex-wrap: wrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .detail {
+      margin-top: 16px;
+      border-top: 1px solid var(--border);
+      padding-top: 14px;
+    }
+    .prompt-bubble {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin-bottom: 12px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    /* Antigravity Native-Style Collapsible Timeline */
+    details.native-fold {
+      margin: 6px 0;
+    }
+    details.native-fold > summary {
+      list-style: none;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--muted);
+      font-size: 14px;
+      padding: 3px 6px;
+      margin-left: -6px;
+      border-radius: 6px;
+      user-select: none;
+    }
+    details.native-fold > summary::-webkit-details-marker { display: none; }
+    details.native-fold > summary:hover {
+      background: var(--surface-hover);
+      color: var(--text);
+    }
+    .chev {
+      display: inline-block;
+      font-size: 12px;
+      transition: transform 140ms ease;
+      color: var(--subtle);
+    }
+    details.native-fold[open] > summary .chev {
+      transform: rotate(90deg);
+    }
+    .timeline-body {
+      padding-left: 12px;
+      margin-top: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .commentary-line {
+      color: var(--text);
+      font-size: 14px;
+      line-height: 1.6;
+      margin: 2px 0;
+    }
+    .commentary-line code {
+      background: var(--code-bg);
+      color: var(--code-text);
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 13px;
+    }
+    .tool-row {
+      padding: 3px 6px;
+      margin-left: -6px;
+      border-radius: 6px;
+    }
+    .tool-row > summary {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 14px;
+      color: var(--muted);
+    }
+    .tool-verb { color: var(--muted); }
+    .tool-target {
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 13px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .diff-add { color: var(--diff-add); font-variant-numeric: tabular-nums; font-size: 13px; }
+    .diff-del { color: var(--diff-del); font-variant-numeric: tabular-nums; font-size: 13px; }
+    .tool-output {
+      margin: 6px 0 4px 16px;
+      padding: 10px 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 13px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 240px;
+      overflow: auto;
+      color: var(--text);
+    }
+    .answer-box {
+      margin-top: 10px;
+      padding: 12px 0 4px;
+      border-top: 1px solid var(--border);
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-size: 14px;
+      line-height: 1.65;
+    }
+    .pending-box {
+      background: var(--warn-bg);
+      border: 1px solid var(--warn);
+      border-radius: 8px;
+      padding: 12px;
+      margin-bottom: 12px;
+    }
+    .composer {
+      display: flex;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    input[type="text"] {
+      flex: 1;
+      height: 32px;
+      padding: 0 10px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 13px;
+    }
+    .section-label {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    .toast {
+      position: fixed;
+      right: 16px;
+      bottom: 16px;
+      background: var(--accent);
+      color: var(--accent-fg);
+      padding: 8px 14px;
+      border-radius: 6px;
+      font-size: 13px;
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="title-group">
+      <h1>Codex Bridge</h1>
+      <div class="workspace-path" id="workspacePath">正在连接工作区...</div>
+    </div>
+    <div class="toolbar">
+      <button id="btnRefresh">刷新</button>
+    </div>
+  </div>
+
+  <div class="tabs">
+    <button class="tab active" data-tab="jobs">任务队列</button>
+    <button class="tab" data-tab="threads">Codex 原生会话</button>
+  </div>
+
+  <div id="viewJobs">
+    <div class="summary-bar">
+      <span class="summary-item">运行中 <strong id="mActive">0</strong></span>
+      <span class="summary-item">等待回复 <strong id="mWaiting">0</strong></span>
+      <span class="summary-item">全部任务 <strong id="mTotal">0</strong></span>
+    </div>
+    <div class="list" id="jobList"></div>
+    <div class="detail" id="jobDetail" style="display:none;"></div>
+  </div>
+
+  <div id="viewThreads" style="display:none;">
+    <div class="list" id="threadList"></div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const pendingRpc = new Map();
+    let rpcId = 1;
+    let currentCwd = "";
+    let selectedJobId = null;
+    let activeTab = "jobs";
+
+    function rpcCall(method, params) {
+      const id = rpcId++;
+      return new Promise((resolve, reject) => {
+        pendingRpc.set(id, { resolve, reject });
+        window.parent.postMessage({ jsonrpc: "2.0", id, method, params }, "*");
+      });
+    }
+
+    function callTool(name, args = {}) {
+      return rpcCall("tools/call", { name, arguments: { cwd: currentCwd || undefined, ...args } })
+        .then((res) => {
+          if (res?.isError) {
+            throw new Error(res.content?.[0]?.text || "工具调用失败");
+          }
+          return res?.structuredContent ?? res;
+        });
+    }
+
+    window.addEventListener("message", (event) => {
+      const msg = event.data;
+      if (!msg || typeof msg !== "object") return;
+      if (msg.id !== undefined && msg.method === undefined) {
+        const entry = pendingRpc.get(msg.id);
+        if (!entry) return;
+        pendingRpc.delete(msg.id);
+        if (msg.error) entry.reject(new Error(msg.error.message || "RPC 错误"));
+        else entry.resolve(msg.result);
+        return;
+      }
+      if (msg.method === "ui/notifications/tool-result" && msg.params?.structuredContent) {
+        renderOverview(msg.params.structuredContent);
+      }
+    });
+
+    function showToast(text) {
+      const el = document.getElementById("toast");
+      el.textContent = text;
+      el.style.display = "block";
+      clearTimeout(showToast._t);
+      showToast._t = setTimeout(() => { el.style.display = "none"; }, 2600);
+    }
+
+    function esc(str) {
+      return String(str ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function renderInlineCode(str) {
+      return esc(str).replace(/`([^`]+)`/g, "<code>$1</code>");
+    }
+
+    const STATUS_LABEL = {
+      queued: "排队中",
+      running: "运行中",
+      waiting_input: "等待回复",
+      completed: "已完成",
+      failed: "失败",
+      cancelled: "已取消"
+    };
+
+    function formatToolRow(step) {
+      const name = step.name || "tool";
+      let verb = "执行";
+      let target = step.path || step.command || name;
+      if (name === "read_file") {
+        verb = "已分析";
+        target = step.path || step.command || "文件";
+      } else if (name === "search_files") {
+        verb = "已搜索";
+        target = step.path || step.command || "工作区";
+      } else if (name === "apply_patch") {
+        verb = "已编辑";
+        target = step.path || "文件";
+      } else if (name === "web_search") {
+        verb = "联网搜索";
+        target = step.output || "网页";
+      } else if (name === "run_command") {
+        verb = "已执行";
+        target = step.command || "命令";
+      }
+      const diffHtml = `${step.added ? `<span class="diff-add">+${step.added}</span>` : ""}${step.removed ? `<span class="diff-del">-${step.removed}</span>` : ""}`;
+      if (!step.output) {
+        return `<div class="tool-row"><span class="tool-verb">${esc(verb)}</span> <span class="tool-target">${esc(target)}</span> ${diffHtml}</div>`;
+      }
+      return `
+        <details class="native-fold tool-row">
+          <summary>
+            <span class="tool-verb">${esc(verb)}</span>
+            <span class="tool-target">${esc(target)}</span>
+            ${diffHtml}
+            <span class="chev">&#9656;</span>
+          </summary>
+          <pre class="tool-output">${esc(step.output)}</pre>
+        </details>
+      `;
+    }
+
+    function renderTimeline(job) {
+      const steps = Array.isArray(job.steps) ? job.steps : [];
+      if (steps.length === 0) return "";
+      const isActive = job.status === "running" || job.status === "queued";
+      const headerLabel = isActive
+        ? `执行中 ${job.elapsed || ""}`.trim()
+        : `执行耗时 ${job.elapsed || "-"}`;
+
+      const blocks = [];
+      let pendingTools = [];
+      const flushTools = () => {
+        if (pendingTools.length === 0) return;
+        const hasEdit = pendingTools.some((t) => t.name === "apply_patch");
+        const hasRead = pendingTools.some((t) => t.name === "read_file" || t.name === "search_files");
+        const hasCmd = pendingTools.some((t) => t.name === "run_command");
+        const parts = [];
+        if (hasRead) parts.push("探索文件");
+        if (hasCmd) parts.push("运行命令");
+        if (hasEdit) parts.push("编辑文件");
+        const groupLabel = parts.length ? parts.join("、") : "工具调用";
+        blocks.push(`
+          <details class="native-fold" ${isActive ? "open" : ""}>
+            <summary><span>${esc(groupLabel)}</span><span class="chev">&#9656;</span></summary>
+            <div class="timeline-body">${pendingTools.map(formatToolRow).join("")}</div>
+          </details>
+        `);
+        pendingTools = [];
+      };
+
+      for (const s of steps) {
+        if (s.type === "tool") {
+          pendingTools.push(s);
+        } else {
+          flushTools();
+          if (s.type === "commentary" && s.text) {
+            blocks.push(`<div class="commentary-line">${renderInlineCode(s.text)}</div>`);
+          } else if (s.type === "thinking" && s.text) {
+            blocks.push(`
+              <details class="native-fold">
+                <summary><span>思考过程</span><span class="chev">&#9656;</span></summary>
+                <div class="timeline-body"><div class="commentary-line">${renderInlineCode(s.text)}</div></div>
+              </details>
+            `);
+          }
+        }
+      }
+      flushTools();
+
+      return `
+        <details class="native-fold" open>
+          <summary><span>${esc(headerLabel)}</span><span class="chev">&#9656;</span></summary>
+          <div class="timeline-body">${blocks.join("")}</div>
+        </details>
+      `;
+    }
+
+    function renderOverview(data) {
+      if (!data) return;
+      if (data.workspaceRoot) currentCwd = data.workspaceRoot;
+      document.getElementById("workspacePath").textContent = data.workspaceRoot || "-";
+      document.getElementById("mActive").textContent = String(data.activeCount ?? 0);
+      document.getElementById("mWaiting").textContent = String(data.waitingCount ?? 0);
+      document.getElementById("mTotal").textContent = String(data.totalCount ?? 0);
+
+      const list = document.getElementById("jobList");
+      const jobs = data.jobs || [];
+      if (jobs.length === 0) {
+        list.innerHTML = '<div class="row">当前工作区还没有 Codex 任务记录。</div>';
+        document.getElementById("jobDetail").style.display = "none";
+        return;
+      }
+
+      list.innerHTML = jobs.map((j) => `
+        <div class="row ${j.id === selectedJobId ? "selected" : ""}" data-job="${esc(j.id)}">
+          <div class="row-top">
+            <span class="row-title">${esc(j.prompt ? j.prompt.slice(0, 64) : j.id)}</span>
+            <span class="badge badge-${esc(j.status)}">${esc(STATUS_LABEL[j.status] || j.status)}</span>
+          </div>
+          <div class="row-meta">
+            <span>${esc(j.id)}</span>
+            <span>${j.write ? "可写" : "只读"}</span>
+            <span>耗时 ${esc(j.elapsed || "-")}</span>
+            <span>${esc(j.lastProgress || "-")}</span>
+          </div>
+        </div>
+      `).join("");
+
+      list.querySelectorAll("[data-job]").forEach((node) => {
+        node.addEventListener("click", () => {
+          selectedJobId = node.getAttribute("data-job");
+          loadJobDetail(selectedJobId);
+        });
+      });
+
+      if (selectedJobId && jobs.some((j) => j.id === selectedJobId)) {
+        loadJobDetail(selectedJobId);
+      } else if (!selectedJobId && jobs.length > 0) {
+        selectedJobId = jobs[0].id;
+        loadJobDetail(selectedJobId);
+      }
+    }
+
+    async function loadJobDetail(jobId) {
+      try {
+        const res = await callTool("codex_ui_job_detail", { jobId });
+        const j = res.job;
+        const detail = document.getElementById("jobDetail");
+        detail.style.display = "block";
+
+        const isActive = j.status === "running" || j.status === "queued" || j.status === "waiting_input";
+        const pendingHtml = j.pendingRequest ? `
+          <div class="pending-box">
+            <div class="section-label">Codex 正在等待你的回复（${esc(j.pendingRequest.method)}）</div>
+            <pre class="tool-output" style="margin-left:0;">${esc(JSON.stringify(j.pendingRequest.params, null, 2))}</pre>
+            <div class="composer">
+              <input type="text" id="respondInput" placeholder="输入回复内容，或审批指令 allow / deny" />
+              <button class="primary" id="btnRespond">发送回复</button>
+            </div>
+          </div>
+        ` : "";
+
+        const steerHtml = isActive ? `
+          <div class="composer" style="margin-bottom:12px;">
+            <input type="text" id="steerInput" placeholder="中途插话（turn/steer），实时纠偏正在运行的 Codex" />
+            <button class="primary" id="btnSteer">插话</button>
+            <button class="danger" id="btnCancel">中断</button>
+          </div>
+        ` : "";
+
+        detail.innerHTML = `
+          ${pendingHtml}
+          <div class="row-top" style="margin-bottom:10px;">
+            <span class="section-label" style="margin:0;">${esc(j.id)}</span>
+            <div class="toolbar">
+              ${j.threadId ? `<button id="btnCopyResume">复制恢复命令</button>` : ""}
+              <button class="danger" id="btnDelete">级联删除</button>
+            </div>
+          </div>
+          ${j.prompt ? `<div class="prompt-bubble">${esc(j.prompt)}</div>` : ""}
+          ${renderTimeline(j)}
+          ${j.output ? `<div class="answer-box">${renderInlineCode(j.output)}</div>` : ""}
+          ${steerHtml}
+          <details class="native-fold" style="margin-top:12px;">
+            <summary><span>原始日志</span><span class="chev">&#9656;</span></summary>
+            <pre class="tool-output">${esc(res.logTail || "暂无日志")}</pre>
+          </details>
+        `;
+
+        document.getElementById("btnRespond")?.addEventListener("click", async () => {
+          const val = document.getElementById("respondInput").value.trim();
+          if (!val) return;
+          await callTool("codex_ui_respond", { jobId: j.id, answer: val });
+          showToast("已回传给 Codex");
+          refreshAll();
+        });
+        document.getElementById("btnSteer")?.addEventListener("click", async () => {
+          const val = document.getElementById("steerInput").value.trim();
+          if (!val) return;
+          await callTool("codex_ui_steer", { jobId: j.id, instruction: val });
+          showToast("已发送中途插话");
+          refreshAll();
+        });
+        document.getElementById("btnCancel")?.addEventListener("click", async () => {
+          await callTool("codex_ui_cancel", { jobId: j.id });
+          showToast("已取消任务");
+          refreshAll();
+        });
+        document.getElementById("btnDelete")?.addEventListener("click", async () => {
+          await callTool("codex_ui_delete", { jobId: j.id, keepThread: false });
+          selectedJobId = null;
+          showToast("已级联删除本地记录与 Codex 会话");
+          refreshAll();
+        });
+        document.getElementById("btnCopyResume")?.addEventListener("click", () => {
+          navigator.clipboard?.writeText(`codex resume ${j.threadId}`);
+          showToast("已复制恢复命令");
+        });
+      } catch (err) {
+        showToast(err.message);
+      }
+    }
+
+    async function loadThreads() {
+      const list = document.getElementById("threadList");
+      list.innerHTML = '<div class="row">正在读取 Codex 原生会话列表...</div>';
+      try {
+        const res = await callTool("codex_ui_threads", { limit: 20 });
+        const threads = res.threads || [];
+        if (threads.length === 0) {
+          list.innerHTML = '<div class="row">当前工作区暂无 Codex 原生历史会话。</div>';
+          return;
+        }
+        list.innerHTML = threads.map((t) => `
+          <div class="row">
+            <div class="row-top">
+              <span class="row-title">${esc(t.name || t.preview || t.id)}</span>
+              <button class="danger" data-del-thread="${esc(t.id)}">删除会话</button>
+            </div>
+            <div class="row-meta">
+              <span>${esc(t.id)}</span>
+              <span>${esc(t.cwd || "-")}</span>
+            </div>
+          </div>
+        `).join("");
+        list.querySelectorAll("[data-del-thread]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const tid = btn.getAttribute("data-del-thread");
+            await callTool("codex_ui_delete_thread", { threadId: tid });
+            showToast("已删除 Codex 会话");
+            loadThreads();
+          });
+        });
+      } catch (err) {
+        list.innerHTML = `<div class="row">读取失败：${esc(err.message)}</div>`;
+      }
+    }
+
+    async function refreshAll() {
+      try {
+        const overview = await callTool("codex_ui_overview");
+        renderOverview(overview);
+        if (activeTab === "threads") loadThreads();
+      } catch (err) {
+        showToast(err.message);
+      }
+    }
+
+    document.getElementById("btnRefresh").addEventListener("click", refreshAll);
+    document.querySelectorAll(".tab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeTab = btn.getAttribute("data-tab");
+        document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b === btn));
+        document.getElementById("viewJobs").style.display = activeTab === "jobs" ? "block" : "none";
+        document.getElementById("viewThreads").style.display = activeTab === "threads" ? "block" : "none";
+        if (activeTab === "threads") loadThreads();
+      });
+    });
+
+    async function init() {
+      try {
+        await rpcCall("ui/initialize", {
+          protocolVersion: "2026-01-26",
+          appInfo: { name: "Codex Bridge", version: "0.3.1" },
+          appCapabilities: {}
+        });
+        window.parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} }, "*");
+      } catch {
+        // Standalone fallback
+      }
+      refreshAll();
+      setInterval(() => {
+        if (activeTab === "jobs") refreshAll();
+      }, 4000);
+    }
+    init();
+  </script>
+</body>
+</html>

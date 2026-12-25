@@ -1,0 +1,39 @@
+{
+  "name": "codex-for-agy",
+  "version": "1.0.0",
+  "license": "MIT",
+  "type": "module",
+  "description": "Zero-dependency Antigravity (Gemini) -> OpenAI Codex app-server bridge & Agy Powertools companion adapter.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Nefelibata-D/Agy-Codex-Bridge.git"
+  },
+  "engines": {
+    "node": ">=18.18.0"
+  },
+  "bin": {
+    "codex-for-agy": "./bin/codex-for-agy.mjs",
+    "codex-bridge": "./scripts/codex-bridge.mjs"
+  },
+  "files": [
+    "bin/",
+    "scripts/",
+    "patches/",
+    "skills/",
+    "rules/",
+    "ui/",
+    "hooks.json",
+    "mcp_config.json",
+    "plugin.json",
+    "subagent-adapter.json"
+  ],
+  "scripts": {
+    "install:local": "node scripts/install.mjs",
+    "install:plugin": "node scripts/install.mjs --plugin-only",
+    "uninstall:local": "node scripts/uninstall.mjs",
+    "setup": "node scripts/codex-bridge.mjs setup",
+    "sync": "node scripts/sync-plugin.mjs",
+    "powertools:update": "node scripts/update-powertools.mjs",
+    "test": "node --test tests/*.test.mjs"
+  }
+}

@@ -1,0 +1,1129 @@
+diff --git a/lib/companion-adapter-bridge.mjs b/lib/companion-adapter-bridge.mjs
+index 6d30c1a..1ceae0a 100644
+--- a/lib/companion-adapter-bridge.mjs
++++ b/lib/companion-adapter-bridge.mjs
+@@ -393,6 +393,7 @@ export async function runCompanionAdapterExec({
+   now = () => Date.now(),
+   signal,
+   onProgress,
++  onSteerReady,
+   spawnFn = spawn,
+   platform = process.platform,
+   maxLineBytes = COMPANION_MAX_NDJSON_LINE
+@@ -556,7 +557,7 @@ export async function runCompanionAdapterExec({
+         phase = 'answering';
+         const ts = now();
+         if (ts < nextDeltaEmitAt) return;
+-        nextDeltaEmitAt = ts + 250;
++        nextDeltaEmitAt = ts + 50;
+       } else if (type === 'thinking') {
+         const thought = typeof event.text === 'string' ? event.text : '';
+         if (thought) {
+@@ -564,6 +565,12 @@ export async function runCompanionAdapterExec({
+           appendStep({ thinking: thought.slice(0, COMPANION_MAX_DIAGNOSTIC) });
+         }
+         phase = 'thinking';
++      } else if (type === 'steer') {
++        const steerText = typeof event.text === 'string' ? event.text.trim() : '';
++        if (steerText) {
++          appendStep({ steer: steerText.slice(0, COMPANION_MAX_DIAGNOSTIC) });
++        }
++        phase = 'thinking';
+       } else if (type === 'tool_start') {
+         phase = 'tool';
+         const toolId = typeof event.id === 'string' && event.id.trim()
+@@ -608,7 +615,9 @@ export async function runCompanionAdapterExec({
+           };
+           appendStep({ toolCalls: [tool] });
+         }
+-        if (ok && relPath) {
++        const effectiveToolName = String(existing?.name || event.name || '').toLowerCase();
++        const isEditTool = ['edit_file', 'write_file', 'patch_file', 'apply_patch', 'delete_file', 'create_file', 'multi_edit'].includes(effectiveToolName);
++        if (ok && relPath && (isEditTool || added > 0 || removed > 0)) {
+           const prev = touched.get(relPath) || { path: relPath, added: 0, removed: 0 };
+           prev.added += added;
+           prev.removed += removed;
+@@ -737,7 +746,90 @@ export async function runCompanionAdapterExec({
+     child.stdin?.once('error', err => {
+       if (err.code !== 'EPIPE') fail(err);
+     });
+-    child.stdin?.end(JSON.stringify(payload) + '\n', 'utf8');
++    const supportsSteer = Boolean(adapter.capabilities?.steer);
++    if (supportsSteer) {
++      child.stdin?.write(JSON.stringify(payload) + '\n', 'utf8');
++      if (typeof onSteerReady === 'function') {
++        onSteerReady(instruction => {
++          if (finished || failure || !child.stdin || child.stdin.destroyed || !child.stdin.writable) {
++            return false;
++          }
++          const clean = typeof instruction === 'string' ? instruction.trim() : '';
++          if (!clean) return false;
++          try {
++            child.stdin.write(JSON.stringify({
++              protocolVersion: COMPANION_PROTOCOL_VERSION,
++              action: 'steer',
++              instruction: clean
++            }) + '\n', 'utf8');
++            return true;
++          } catch {
++            return false;
++          }
++        });
++      }
++    } else {
++      child.stdin?.end(JSON.stringify(payload) + '\n', 'utf8');
++    }
+     if (signal?.aborted) onAbort();
+   });
+ }
++
++export async function deleteCompanionSession(adapter, {
++  sessionId = '',
++  cwd = process.cwd(),
++  env = process.env,
++  timeoutMs = 5_000,
++  spawnFn = spawn,
++  platform = process.platform
++} = {}) {
++  const cleanSessionId = typeof sessionId === 'string' ? sessionId.trim() : '';
++  if (!adapter || !adapter.capabilities?.delete || !adapter.entryPath || !isValidCompanionSessionId(cleanSessionId)) {
++    return { ok: false, skipped: true };
++  }
++  const childEnv = buildCompanionAdapterEnv(env);
++  let child;
++  try {
++    child = spawnFn(process.execPath, [adapter.entryPath, 'delete'], {
++      cwd,
++      env: childEnv,
++      shell: false,
++      windowsHide: true,
++      detached: platform !== 'win32',
++      stdio: ['pipe', 'pipe', 'pipe']
++    });
++  } catch (err) {
++    return { ok: false, error: err?.message || String(err) };
++  }
++  return await new Promise(resolveDelete => {
++    let finished = false;
++    const done = code => {
++      if (finished) return;
++      finished = true;
++      clearTimeout(timer);
++      termination.dispose();
++      resolveDelete({ ok: code === 0 });
++    };
++    const termination = manageWorkerTermination(child, done);
++    const timer = setTimeout(() => {
++      termination.terminate();
++      done(-1);
++    }, Math.min(10_000, Math.max(1000, Number(timeoutMs) || 5_000)));
++    timer.unref?.();
++    child.once('error', () => done(-1));
++    child.once('close', done);
++    child.stdin?.once('error', () => {});
++    try {
++      child.stdin?.end(JSON.stringify({
++        protocolVersion: COMPANION_PROTOCOL_VERSION,
++        action: 'delete',
++        adapterId: adapter.id,
++        modId: adapter.modId || '',
++        sessionId: cleanSessionId,
++        cwd
++      }) + '\n', 'utf8');
++    } catch {
++      done(-1);
++    }
++  });
++}
+diff --git a/lib/companion-mods.mjs b/lib/companion-mods.mjs
+index 1e9232d..2202ba3 100644
+--- a/lib/companion-mods.mjs
++++ b/lib/companion-mods.mjs
+@@ -179,6 +179,8 @@ export function validateSubagentAdapterManifest(raw, { realModRoot, platform = p
+         streaming: rawCaps.streaming !== false,
+         resume: rawCaps.resume === true,
+         images: rawCaps.images === true,
++        steer: rawCaps.steer === true,
++        delete: rawCaps.delete === true,
+         efforts,
+         permissions
+       }
+@@ -200,6 +202,8 @@ function sanitizePublicSubagentAdapter(adapter) {
+       streaming: Boolean(adapter.capabilities?.streaming),
+       resume: Boolean(adapter.capabilities?.resume),
+       images: Boolean(adapter.capabilities?.images),
++      steer: Boolean(adapter.capabilities?.steer),
++      delete: Boolean(adapter.capabilities?.delete),
+       efforts: Array.isArray(adapter.capabilities?.efforts) ? [...adapter.capabilities.efforts] : [],
+       permissions: Array.isArray(adapter.capabilities?.permissions) ? [...adapter.capabilities.permissions] : ['read-only']
+     }
+diff --git a/lib/external-agent.mjs b/lib/external-agent.mjs
+index c1742df..c3a2ade 100644
+--- a/lib/external-agent.mjs
++++ b/lib/external-agent.mjs
+@@ -1,6 +1,7 @@
+ import { spawn } from 'node:child_process';
+ import { createHash, randomBytes } from 'node:crypto';
+ import {
++  appendFileSync,
+   closeSync,
+   existsSync,
+   lstatSync,
+@@ -11,7 +12,8 @@ import {
+   readSync,
+   realpathSync,
+   statSync,
+-  unlinkSync
++  unlinkSync,
++  writeFileSync
+ } from 'node:fs';
+ import { homedir } from 'node:os';
+ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+@@ -46,6 +48,7 @@ import {
+ } from './companion-mods.mjs';
+ import {
+   clampCompanionPermission,
++  deleteCompanionSession,
+   isValidCompanionEffort,
+   isValidCompanionModel,
+   isValidCompanionSessionId,
+@@ -2933,6 +2936,7 @@ function buildNormalizedSessionDetail(raw) {
+     ...(raw.adapterId ? { adapterId: raw.adapterId } : {}),
+     ...(raw.adapterModId ? { adapterModId: raw.adapterModId } : {}),
+     ...(raw.adapterSessionId && raw.ephemeral !== true ? { adapterSessionId: raw.adapterSessionId } : {}),
++    ...(raw.canSteer === true ? { canSteer: true } : {}),
+     ...(raw.codexSource ? { codexSource: raw.codexSource } : {}),
+     ...(raw.claudeSessionId && raw.ephemeral !== true ? { claudeSessionId: raw.claudeSessionId } : {}),
+     ...(raw.codexThreadId ? { codexThreadId: raw.codexThreadId } : {}),
+@@ -4229,10 +4233,13 @@ export function createExternalAgentService({
+   fetcher,
+   env = process.env,
+   now = () => Date.now(),
+-  cooldownMs = DEFAULT_COOLDOWN_MS
++  cooldownMs = DEFAULT_COOLDOWN_MS,
++  onSessionPush = null
+ } = {}) {
+   const store = providerStore || createAiProvidersStore(dataDir);
+   const activeControllers = new Map();
++  const activeSteerHandlers = new Map();
++  const liveSessions = new Map();
+   const healthMap = new Map();
+ 
+   function getHealthEntry(key) {
+@@ -5456,9 +5463,13 @@ export function createExternalAgentService({
+       ...(ephemeral ? { ephemeral: true, resumable: false } : (!adapter.capabilities?.resume ? { resumable: false } : {})),
+       maxSteps: 0,
+       startedAt: resumeSession?.startedAt || turnStartedAt,
++      canSteer: Boolean(adapter.capabilities?.steer),
+       turns: ephemeral ? [] : [...(resumeSession?.turns ?? []), turn]
+     };
+ 
++    let lastDiskWriteAt = 0;
++    let lastPersistedPhase = '';
++
+     function persist(status, phase, snapshot = {}, error = '') {
+       const ts = now();
+       const finishedAt = status === 'running' ? null : ts;
+@@ -5533,12 +5544,39 @@ export function createExternalAgentService({
+         resumeCommand: ephemeral ? '' : (snapshot.resumeCommand || record.resumeCommand || ''),
+         turns: ephemeral ? [] : record.turns
+       });
+-      writeSessionRecord(dataDir, sessionId, record);
++      if (status === 'running') {
++        liveSessions.set(sessionId, record);
++      } else {
++        liveSessions.delete(sessionId);
++      }
++      if (typeof onSessionPush === 'function') {
++        try {
++          onSessionPush({
++            ...buildNormalizedSessionDetail(record),
++            canSteer: activeSteerHandlers.has(sessionId)
++          });
++        } catch {}
++      }
++      const isDeltaOnly = status === 'running' && snapshot.eventType === 'delta' && phase === lastPersistedPhase;
++      const diskDebounceMs = typeof onSessionPush === 'function' ? 800 : 80;
++      const shouldWriteDisk = status !== 'running' || !isDeltaOnly || (ts - lastDiskWriteAt) >= diskDebounceMs;
++      if (shouldWriteDisk) {
++        lastDiskWriteAt = ts;
++        lastPersistedPhase = phase;
++        writeSessionRecord(dataDir, sessionId, record);
++      }
+       onSessionUpdate(record);
+       if (!error) onProgress({ ...snapshot, phase, step: record.step, detail: snapshot.eventType || phase });
+     }
+ 
+     persist('running', 'starting');
++    let steerPollTimer = null;
++    const steerQueueFile = join(dataDir, 'external-workers', 'steer', `${sessionId}.ndjson`);
++    const cleanupSteerFile = () => {
++      if (steerPollTimer) { clearInterval(steerPollTimer); steerPollTimer = null; }
++      try { if (existsSync(steerQueueFile)) unlinkSync(steerQueueFile); } catch {}
++    };
++    cleanupSteerFile();
+     try {
+       const result = await runCompanionAdapterExecFn({
+         adapter,
+@@ -5555,8 +5593,34 @@ export function createExternalAgentService({
+         env,
+         now,
+         signal,
++        onSteerReady: steerFn => {
++          if (typeof steerFn === 'function') {
++            activeSteerHandlers.set(sessionId, steerFn);
++            steerPollTimer = setInterval(() => {
++              if (!existsSync(steerQueueFile)) return;
++              try {
++                const rawQueue = readFileSync(steerQueueFile, 'utf8');
++                if (!rawQueue.trim()) return;
++                writeFileSync(steerQueueFile, '', 'utf8');
++                for (const line of rawQueue.split(/\r?\n/)) {
++                  const trimmed = line.trim();
++                  if (!trimmed) continue;
++                  try {
++                    const item = JSON.parse(trimmed);
++                    if (typeof item?.instruction === 'string' && item.instruction.trim()) {
++                      steerFn(item.instruction.trim());
++                    }
++                  } catch {}
++                }
++              } catch {}
++            }, 150);
++            steerPollTimer.unref?.();
++          }
++        },
+         onProgress: snapshot => persist('running', snapshot.phase, snapshot)
+       });
++      activeSteerHandlers.delete(sessionId);
++      cleanupSteerFile();
+       persist('completed', 'completed', result);
+       return {
+         ...record,
+@@ -5565,6 +5629,8 @@ export function createExternalAgentService({
+         durationMs: turnDurationMs
+       };
+     } catch (err) {
++      activeSteerHandlers.delete(sessionId);
++      cleanupSteerFile();
+       const status = isAbortError(err) ? 'aborted' : (isTimeoutError(err) ? 'timeout' : 'failed');
+       persist(status, status === 'aborted' ? status : 'failed', {}, err.message);
+       throw err;
+@@ -6515,6 +6581,16 @@ export function createExternalAgentService({
+     if (!isValidSessionId(cleanId)) {
+       return { ok: false, code: 'invalid-session-id', error: 'Invalid sessionId format' };
+     }
++    const liveMem = liveSessions.get(cleanId);
++    if (liveMem && liveMem.status === 'running') {
++      return {
++        ok: true,
++        session: {
++          ...buildNormalizedSessionDetail(liveMem),
++          canSteer: activeSteerHandlers.has(cleanId)
++        }
++      };
++    }
+     let raw = readSessionRecord(dataDir, cleanId);
+     if (!raw) {
+       return { ok: false, code: 'session-not-found', error: `Worker session not found: ${cleanId}` };
+@@ -6536,6 +6612,21 @@ export function createExternalAgentService({
+     };
+   }
+ 
++  function cascadeDeleteCompanionThread(record) {
++    if (record?.backend !== 'companion' || !record?.adapterId || !record?.adapterSessionId) return;
++    try {
++      const settings = readSettings();
++      const adapter = resolveTrustedCompanionAdapter(record.adapterId, settings);
++      if (adapter?.capabilities?.delete) {
++        void deleteCompanionSession(adapter, {
++          sessionId: record.adapterSessionId,
++          cwd: record.cwd || process.cwd(),
++          env
++        }).catch(() => {});
++      }
++    } catch {}
++  }
++
+   function clearRecentWorkers({ conversationId = '', unattributedOnly = false } = {}) {
+     const snap = readReconciledLiveStatusSnapshot({ includeAllRecent: true });
+     const onlyUnattributed = Boolean(unattributedOnly);
+@@ -6557,11 +6648,15 @@ export function createExternalAgentService({
+           if (!name.endsWith('.json')) continue;
+           const sid = name.slice(0, -5);
+           if (activeIds.has(sid)) continue;
+-          if ((filterConvId || onlyUnattributed) && !removedIds.has(sid) && !matchesTarget(readSessionRecord(dataDir, sid))) continue;
++          const diskRec = readSessionRecord(dataDir, sid);
++          if ((filterConvId || onlyUnattributed) && !removedIds.has(sid) && !matchesTarget(diskRec)) continue;
+           try {
+             unlinkSync(join(dir, name));
+             deletedFiles += 1;
++            liveSessions.delete(sid);
++            activeSteerHandlers.delete(sid);
+             cleanupAbortMarkers([sid]);
++            cascadeDeleteCompanionThread(diskRec);
+           } catch {}
+         }
+       } catch {}
+@@ -6600,13 +6695,18 @@ export function createExternalAgentService({
+ 
+     let removedFile = false;
+     const fp = sessionFilePath(dataDir, cleanId);
++    let deletedRecord = null;
+     if (existsSync(fp)) {
++      deletedRecord = readSessionRecord(dataDir, cleanId);
+       try {
+         unlinkSync(fp);
+         removedFile = true;
+       } catch {}
+     }
++    liveSessions.delete(cleanId);
++    activeSteerHandlers.delete(cleanId);
+     cleanupAbortMarkers([cleanId]);
++    cascadeDeleteCompanionThread(deletedRecord);
+ 
+     return {
+       ok: true,
+@@ -6617,6 +6717,50 @@ export function createExternalAgentService({
+     };
+   }
+ 
++  function steerWorker({ sessionId, instruction } = {}) {
++    const cleanId = typeof sessionId === 'string' ? sessionId.trim() : '';
++    const cleanInstruction = typeof instruction === 'string' ? instruction.trim() : '';
++    if (!isValidSessionId(cleanId)) {
++      return { ok: false, code: 'invalid-session-id', error: 'Invalid sessionId format' };
++    }
++    if (!cleanInstruction) {
++      return { ok: false, code: 'invalid-instruction', error: 'Steer instruction is required' };
++    }
++    const handler = activeSteerHandlers.get(cleanId);
++    if (typeof handler === 'function') {
++      const sent = handler(cleanInstruction);
++      if (!sent) {
++        return { ok: false, code: 'steer-failed', error: 'Failed to deliver steer instruction to running subagent' };
++      }
++      return { ok: true, sessionId: cleanId };
++    }
++    // Cross-process MCP worker steer via file queue
++    const diskSession = readSessionRecord(dataDir, cleanId);
++    if (!diskSession) {
++      return { ok: false, code: 'session-not-found', sessionId: cleanId, error: `Worker session not found: ${cleanId}` };
++    }
++    if (diskSession.status !== 'running') {
++      return {
++        ok: false,
++        code: 'worker-already-finished',
++        status: diskSession.status,
++        sessionId: cleanId,
++        error: `Worker already finished (status: ${diskSession.status}); mid-flight steer is no longer needed. Collect its result with external_worker_run({ sessionId: "${cleanId}", waitOnly: true }) or send a follow-up turn on the same thread with external_worker_run({ sessionId: "${cleanId}", prompt: ... }).`
++      };
++    }
++    if (diskSession.canSteer === true) {
++      try {
++        const steerDir = join(dataDir, 'external-workers', 'steer');
++        mkdirSync(steerDir, { recursive: true });
++        appendFileSync(join(steerDir, `${cleanId}.ndjson`), `${JSON.stringify({ instruction: cleanInstruction, at: now() })}\n`, 'utf8');
++        return { ok: true, sessionId: cleanId, queued: true };
++      } catch (err) {
++        return { ok: false, code: 'steer-failed', error: err?.message || 'Failed to queue steer instruction' };
++      }
++    }
++    return { ok: false, code: 'steer-unavailable', sessionId: cleanId, error: 'Active subagent does not support mid-flight steer' };
++  }
++
+   function abortWorker({ sessionId } = {}) {
+     const cleanId = typeof sessionId === 'string' ? sessionId.trim() : '';
+     if (!isValidSessionId(cleanId)) {
+@@ -6710,6 +6854,7 @@ export function createExternalAgentService({
+     getSessionDetail,
+     clearRecentWorkers,
+     deleteSession,
++    steerWorker,
+     abortWorker,
+     markSessionError
+   };
+diff --git a/lib/native-host.mjs b/lib/native-host.mjs
+index d55023b..88c569d 100644
+--- a/lib/native-host.mjs
++++ b/lib/native-host.mjs
+@@ -1,7 +1,7 @@
+ import { enrichWorkspaceGit, listWorkspaceBranches, switchWorkspaceBranch } from './git-context.mjs';
+ import { createHash, randomUUID } from 'node:crypto';
+ import { get as httpGet } from 'node:http';
+-import { appendFileSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
++import { appendFileSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, statSync, watch } from 'node:fs';
+ import * as fsp from 'node:fs/promises';
+ import { homedir } from 'node:os';
+ import { dirname, join, resolve } from 'node:path';
+@@ -1167,7 +1167,54 @@ export function startNativeIntegration({ parseSessionData = defaultParseSessionD
+     const { enabled, overviewQuota, overviewCodexQuota } = settings.get();
+     return enabled !== false && overviewQuota === true && overviewCodexQuota === true;
+   };
+-  const externalAgent = externalAgentOverride || createExternalAgentService({ dataDir, home: resolvedHome, providerStore: aiProviders });
++  const pushExternalSessionToClients = session => {
++    if (!session || typeof session !== 'object' || !session.sessionId) return;
++    let payloadJson = '';
++    try {
++      payloadJson = JSON.stringify(session);
++    } catch {
++      return;
++    }
++    if (!payloadJson || payloadJson.length > 512 * 1024) return;
++    const expression = `globalThis.__agyExternalSessionPush?.(${payloadJson})`;
++    for (const client of clients.values()) {
++      if (client._extPushBusy) continue;
++      client._extPushBusy = true;
++      client.send('Runtime.evaluate', { expression }).catch(() => {}).finally(() => {
++        client._extPushBusy = false;
++      });
++    }
++  };
++  const externalAgent = externalAgentOverride || createExternalAgentService({
++    dataDir,
++    home: resolvedHome,
++    providerStore: aiProviders,
++    onSessionPush: pushExternalSessionToClients
++  });
++  let externalSessionsWatcher = null;
++  const externalSessionWatchTimers = new Map();
++  try {
++    const extSessionsDir = join(dataDir, 'external-workers', 'sessions');
++    mkdirSync(extSessionsDir, { recursive: true });
++    externalSessionsWatcher = watch(extSessionsDir, (_eventType, filename) => {
++      if (typeof filename !== 'string' || !filename.endsWith('.json')) return;
++      const sid = filename.slice(0, -5);
++      if (!sid || externalSessionWatchTimers.has(sid)) return;
++      const timer = setTimeout(() => {
++        externalSessionWatchTimers.delete(sid);
++        if (clients.size === 0) return;
++        try {
++          const detail = externalAgent.getSessionDetail({ sessionId: sid });
++          if (detail?.ok && detail.session) {
++            pushExternalSessionToClients(detail.session);
++          }
++        } catch {}
++      }, 30);
++      timer.unref?.();
++      externalSessionWatchTimers.set(sid, timer);
++    });
++    externalSessionsWatcher.on?.('error', () => {});
++  } catch {}
+   const aiProvider = {
+     validateAiEndpoint: aiProviderOverride?.validateAiEndpoint || validateAiEndpoint,
+     listModels: aiProviderOverride?.listModels || listAiModels,
+@@ -3471,6 +3518,13 @@ export function startNativeIntegration({ parseSessionData = defaultParseSessionD
+           const sessionId = typeof request.sessionId === 'string' ? request.sessionId.trim() : '';
+           reply = externalAgent.abortWorker({ sessionId });
+         }
++        else if (request.method === 'external.workers.steer') {
++          const sessionId = typeof request.sessionId === 'string' ? request.sessionId.trim() : '';
++          const instruction = typeof request.instruction === 'string' ? request.instruction.trim() : '';
++          reply = typeof externalAgent.steerWorker === 'function'
++            ? externalAgent.steerWorker({ sessionId, instruction })
++            : { ok: false, code: 'unsupported', error: 'steerWorker is unavailable' };
++        }
+         else if (request.method === 'external.workers.clear') {
+           const conversationId = typeof request.conversationId === 'string' ? request.conversationId.trim() : '';
+           const unattributedOnly = Boolean(request.unattributedOnly);
+@@ -4361,6 +4415,9 @@ export function startNativeIntegration({ parseSessionData = defaultParseSessionD
+     try { thinkingTranslator.flushCache?.(); } catch {}
+     try { quota.flush?.(); } catch {}
+     for (const tracker of sshQuotaTrackers.values()) { try { tracker.flush?.(); } catch {} }
++    try { externalSessionsWatcher?.close?.(); } catch {}
++    for (const t of externalSessionWatchTimers.values()) clearTimeout(t);
++    externalSessionWatchTimers.clear();
+     const settleCleanup = (sends, timeoutMs = 2000) => {
+       if (!sends.length) return Promise.resolve();
+       let cleanupTimer;
+diff --git a/lib/native-panels.js b/lib/native-panels.js
+index f164678..bcef04e 100644
+--- a/lib/native-panels.js
++++ b/lib/native-panels.js
+@@ -268,6 +268,8 @@
+       .pt-metric-counts{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px}
+       .pt-card{border:1px solid var(--border);border-radius:12px;background:var(--card);overflow:hidden;min-width:0}.pt-card-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px 10px;flex-wrap:wrap}.pt-card-head h2{font-size:14px;font-weight:var(--agy-fw-medium,500);line-height:1.35;margin:0}
+       @keyframes pt-skel-shimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}
++      @keyframes pt-text-shimmer{0%{background-position:150% 0}100%{background-position:-50% 0}}
++      .pt-text-shimmer{background:linear-gradient(90deg,var(--muted-foreground) 0%,var(--muted-foreground) 38%,var(--foreground) 50%,var(--muted-foreground) 62%,var(--muted-foreground) 100%);background-size:200% 100%;-webkit-background-clip:text;background-clip:text;color:transparent!important;animation:pt-text-shimmer 2.2s linear infinite}
+       .pt-skel{display:block;border-radius:6px;background:linear-gradient(90deg,color-mix(in srgb,var(--secondary) 78%,transparent) 25%,color-mix(in srgb,var(--foreground) 7%,var(--secondary)) 50%,color-mix(in srgb,var(--secondary) 78%,transparent) 75%);background-size:200% 100%;animation:pt-skel-shimmer 1.6s ease-in-out infinite}
+       .pt-skel-pill{border-radius:9999px}
+       .pt-skel-ring{width:172px;max-width:100%;aspect-ratio:1;flex:none;background:linear-gradient(90deg,var(--secondary) 25%,color-mix(in srgb,var(--foreground) 7%,var(--secondary)) 50%,var(--secondary) 75%);background-size:200% 100%;mask-image:radial-gradient(circle closest-side,transparent 71%,#000 72% 84%,transparent 85%);animation:pt-skel-shimmer 1.6s ease-in-out infinite}
+@@ -971,7 +973,7 @@
+       .pt-subws-col,.pt-subws-feed-inner{max-width:680px;max-width:min(680px,100%);width:100%;min-width:0;margin:0 auto;display:flex;flex-direction:column;gap:12px;box-sizing:border-box}
+       .pt-subws-page[data-mode=docked] .pt-subws-col,.pt-subws-page[data-mode=docked] .pt-subws-feed-inner{max-width:min(680px,100%);gap:10px}
+       .pt-subws-summary{display:flex;align-items:center;flex-wrap:wrap;gap:12px;font-size:12px;line-height:1.4;color:var(--muted-foreground);font-variant-numeric:tabular-nums}
+-      .pt-subws-turn{display:flex;flex-direction:column;gap:12px;width:100%;min-width:0;box-sizing:border-box;max-width:100%}
++      .pt-subws-turn{display:flex;flex-direction:column;gap:4px;width:100%;min-width:0;box-sizing:border-box;max-width:100%}
+       .pt-ext-user-bubble-row{display:flex;justify-content:flex-end;width:100%;min-width:0;max-width:100%;padding:1px 2px;box-sizing:border-box}
+       .pt-ext-user-bubble-frame{position:relative;max-width:88%;min-width:0;flex:0 1 auto;border-radius:12px;border:1px solid color-mix(in srgb,var(--border) 90%,transparent);padding:0;background:color-mix(in srgb,var(--secondary) 72%,var(--card));background-clip:padding-box;overflow:hidden;box-sizing:border-box}
+       .pt-ext-user-bubble-inner{padding:8px 13px;border-radius:inherit;background:transparent;color:var(--foreground);font-size:13.5px;line-height:1.5;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;min-width:0;max-width:100%;box-sizing:border-box}
+@@ -987,7 +989,11 @@
+       .pt-subws-k0-think{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;font-weight:var(--agy-fw-normal,400);color:var(--muted-foreground)}
+       .pt-subws-k0-think[data-expanded=true]{color:var(--foreground)}
+       .pt-subws-k0-files{display:inline-flex;align-items:center;gap:8px;min-width:0;width:100%;font-size:12.5px;font-weight:var(--agy-fw-medium,500);color:var(--foreground)}
+-      .pt-subws-group-list{display:flex;flex-direction:column;gap:2px;padding:2px 0 4px;min-width:0;max-width:100%;box-sizing:border-box}
++      .pt-subws-group-list{display:flex;flex-direction:column;gap:2px;padding:2px 0 4px 10px;margin-left:0;min-width:0;max-width:100%;box-sizing:border-box}
++      .pt-subws-work-k0{margin-bottom:-2px}
++      .pt-subws-work-k0>div>button,.pt-subws-group-k0>div>button,.pt-subws-group-list .pt-subws-k0-wrap>div>button,.pt-subws-tool>div>button{padding-left:0!important;padding-right:4px!important;min-height:24px!important;font-size:13.5px!important}
++      .pt-subws-work-k0>div>div,.pt-subws-group-k0>div>div,.pt-subws-tool>div>div{padding-left:0!important;margin-left:0!important}
++      .pt-subws-group-list .pt-subws-tool-btn{padding-left:0!important;min-height:24px!important}
+       .pt-subws-group-err{margin-left:6px;padding:1px 6px;border-radius:9999px;font-size:11px;font-weight:var(--agy-fw-medium,500);background:color-mix(in srgb,var(--error) 14%,transparent);color:var(--error);flex:none}
+       .pt-subws-group-btn{display:flex;align-items:center;gap:4px;width:100%;min-height:32px;padding:4px 8px;border:0;border-radius:8px;background:transparent;color:var(--muted-foreground);font:inherit;font-size:13.5px;text-align:left;cursor:pointer;transition:color 120ms ease,background-color 120ms ease;box-sizing:border-box}
+       .pt-subws-group-btn:hover{color:var(--foreground);background:color-mix(in srgb,var(--foreground) 5%,transparent)}
+@@ -1004,13 +1010,18 @@
+       .pt-subws-tool[data-ok=false]{background:color-mix(in srgb,var(--error) 6%,transparent)}
+       .pt-subws-tool-btn{display:flex;align-items:center;gap:7px;width:100%;min-height:28px;padding:3px 8px;border:0;border-radius:7px;background:transparent;color:var(--foreground);font:inherit;font-size:12px;text-align:left;cursor:pointer;transition:background-color 120ms ease;min-width:0;box-sizing:border-box}
+       .pt-subws-tool-btn:hover{background:color-mix(in srgb,var(--foreground) 5%,transparent)}
+-      .pt-subws-tool-name{font-family:var(--font-mono,monospace);font-size:11.5px;font-weight:var(--agy-fw-medium,500);color:var(--foreground);flex:none}
+-      .pt-subws-tool-summary{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted-foreground);font-size:12px}
+-      .pt-subws-tool-meta{display:inline-flex;align-items:center;gap:6px;flex:none;margin-left:auto;font-size:11px;font-variant-numeric:tabular-nums;color:var(--muted-foreground)}
+-      .pt-subws-tool-detail{display:flex;flex-direction:column;gap:6px;margin:2px 0 4px 12px;padding:7px 10px;border-radius:8px;border:1px solid color-mix(in srgb,var(--border) 72%,transparent);background:color-mix(in srgb,var(--secondary) 24%,var(--card));min-width:0;max-width:100%;box-sizing:border-box}
+-      .pt-subws-group-list .pt-subws-tool-detail{border:none}
+-      .pt-subws-tool-label{font-size:11px;font-weight:var(--agy-fw-medium,500);color:var(--muted-foreground)}
+-      .pt-subws-pre{margin:0;padding:7px 9px;border-radius:6px;background:color-mix(in srgb,var(--secondary) 52%,var(--card));font-family:var(--font-mono,monospace);font-size:11.5px;line-height:1.45;color:var(--foreground);white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;max-height:240px;overflow-y:auto;overflow-x:auto;min-width:0;max-width:100%;box-sizing:border-box}
++      .pt-subws-tool-name{font-size:12.5px;font-weight:var(--agy-fw-normal,400);color:var(--muted-foreground);flex:none}
++      .pt-subws-tool-summary{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted-foreground);font-size:12.5px}
++      .pt-subws-commentary{padding:2px 0;color:var(--foreground);font-size:13.5px;line-height:1.6;min-width:0;max-width:100%}
++      .pt-subws-work-body{display:flex;flex-direction:column;gap:6px;padding:4px 0 2px 8px;margin-left:0;min-width:0;max-width:100%}
++      .pt-subws-tool-meta{display:inline-flex;align-items:center;gap:6px;flex:none;font-size:11px;font-variant-numeric:tabular-nums;color:var(--muted-foreground)}
++      .pt-subws-tool-detail{display:flex;flex-direction:column;margin:4px 0 6px;border-radius:8px;border:1px solid color-mix(in srgb,var(--border) 72%,transparent);background:transparent;overflow:hidden;min-width:0;max-width:100%;box-sizing:border-box}
++      .pt-subws-term-cmd{margin:0;padding:8px 11px;font-family:var(--font-mono,monospace);font-size:12px;line-height:1.5;color:var(--foreground);white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;max-height:140px;overflow:auto;border-bottom:1px solid color-mix(in srgb,var(--border) 68%,transparent)}
++      .pt-subws-term-cmd:last-child{border-bottom:0}
++      .pt-subws-term-prompt{color:var(--muted-foreground);user-select:none;margin-right:7px}
++      .pt-subws-term-out{margin:0;padding:8px 11px;font-family:var(--font-mono,monospace);font-size:12px;line-height:1.5;color:var(--foreground);white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;max-height:240px;overflow:auto}
++      .pt-subws-tool-label{padding:6px 11px 0;font-size:11px;font-weight:var(--agy-fw-medium,500);color:var(--muted-foreground)}
++      .pt-subws-pre{margin:0;padding:8px 11px;font-family:var(--font-mono,monospace);font-size:12px;line-height:1.5;color:var(--foreground);white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;max-height:240px;overflow-y:auto;overflow-x:auto;min-width:0;max-width:100%;box-sizing:border-box}
+       .pt-ext-native-md-host,.pt-ext-native-md,.pt-subws-md{width:100%;min-width:0;max-width:100%;overflow-wrap:anywhere;word-break:break-word;box-sizing:border-box}
+       .pt-ext-native-md{font-size:13.5px;line-height:1.55;color:var(--foreground)}
+       .pt-ext-native-md>*,.pt-subws-md>*{min-width:0;max-width:100%}
+@@ -1037,7 +1048,7 @@
+       .pt-subws-file-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:5px 12px;font-size:12px;min-width:0}
+       .pt-subws-file-path{font-family:var(--font-mono,monospace);font-size:11.5px;color:var(--foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+       .pt-subws-file-diff{display:inline-flex;align-items:center;gap:6px;flex:none;font-size:11.5px}
+-      .pt-subws-live{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;color:var(--muted-foreground)}
++      .pt-subws-live{display:inline-flex;align-items:center;gap:7px;font-size:13.5px;line-height:1.5;color:var(--muted-foreground)}
+       .pt-subws-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:64px 20px;text-align:center;color:var(--muted-foreground)}
+       .pt-subws-composer-wrap,.pt-subws-composer-inner{max-width:680px;width:100%;margin:0 auto 12px;padding:0 20px;flex:none;box-sizing:border-box}
+       .pt-subws-page[data-mode=docked] .pt-subws-composer-wrap,.pt-subws-page[data-mode=docked] .pt-subws-composer-inner{max-width:680px;padding:0 14px;margin-bottom:10px}
+@@ -2901,6 +2912,15 @@
+       if(k==='web_search'||k==='search_web'||k==='fetch_url')return 'web';
+       return 'explore';
+     };
++    const formatSubagentToolVerb=name=>{
++      const k=String(name||'').toLowerCase();
++      if(k==='read_file'||k==='view_file')return text('已分析','Analyzed');
++      if(k==='glob_files'||k==='search_files'||k==='grep'||k==='find')return text('已搜索','Searched');
++      if(k==='run_command'||k==='shell'||k==='bash'||k==='exec'||k==='terminal')return text('已运行','Ran');
++      if(k==='edit_file'||k==='write_file'||k==='patch_file'||k==='apply_patch'||k==='delete_file'||k==='create_file'||k==='multi_edit')return text('已编辑','Edited');
++      if(k==='web_search'||k==='search_web'||k==='fetch_url')return text('已联网搜索','Searched web');
++      return String(name||'tool');
++    };
+     const formatNativeElapsed=ms=>{
+       const total=Math.max(0,Math.floor((Number(ms)||0)/1000));
+       const hVal=Math.floor(total/3600);
+@@ -2909,11 +2929,9 @@
+       return hVal>0?`${hVal}h ${mVal}m ${sVal}s`:mVal>0?`${mVal}m ${sVal}s`:`${sVal}s`;
+     };
+     const renderNativeShimmerText=(label,shimmer)=>h('span',{
+-      className:`${shimmer?'animate-shimmer-text ':''}text-muted-foreground truncate min-w-0`,
++      className:`${shimmer?'pt-text-shimmer ':'text-muted-foreground '}truncate min-w-0`,
+       title:label
+-    },
+-      h('span',{className:'shimmer-text-mask'},
+-        h('span',{className:'shimmer-text-content'},label)));
++    },label);
+     const formatSubagentToolGroupLabel=(calls,isRunning)=>{
+       const list=Array.isArray(calls)?calls:[];
+       if(!list.length)return isRunning?text('正在探索','Exploring'):text('探索记录','Explored');
+@@ -2984,6 +3002,12 @@
+       };
+       for(let si=0;si<steps.length;si++){
+         const step=steps[si];
++        const steerText=String(step?.steer||'').trim();
++        if(steerText){
++          flushGroup();
++          segments.push({type:'steer',key:`${ti}-steer-${si}`,stepIndex:si,text:steerText});
++          continue;
++        }
+         const thinkText=String(step?.thinking||'').trim();
+         const calls=Array.isArray(step?.toolCalls)?step.toolCalls:[];
+         const stepText=String(step?.text||'').trim();
+@@ -3205,7 +3229,8 @@
+       const desiredPermIndex=Math.max(0,permOptions.findIndex(opt=>opt.value===desiredPermission));
+       const activePermMeta=permOptions[Math.min(desiredPermIndex,allowedPermIndex)];
+       const isSelectedRunning=activeIdSet.has(selectedId)&&isActiveRunningWorker(session);
+-      const pollDelay=(isSelectedRunning||anyActive)?1200:8000;
++      const statusPollDelay=(isSelectedRunning||anyActive)?1500:8000;
++      const detailPollDelay=isSelectedRunning?1500:8000;
+       const firstSessionId=String(allItems[0]?.sessionId||'');
+       const renderDetailLoading=()=>h('div',{className:'pt-subws-live',role:'status','data-testid':'agy-subws-loading'},subLabel('正在加载对话记录…','Loading conversation…'));
+ 
+@@ -3263,7 +3288,12 @@
+               }else if(res?.code==='session-not-found'){
+                 externalDetailCache.delete(reqId);
+               }else return;
+-              if(!unmountedRef.current&&reqId===selectedIdRef.current)setDetail(res.session||null);
++              if(!unmountedRef.current&&reqId===selectedIdRef.current){
++                setDetail(prev=>{
++                  if(prev&&res.session&&prev.sessionId===res.session.sessionId&&prev.updatedAt===res.session.updatedAt&&prev.status===res.session.status&&prev.phase===res.session.phase)return prev;
++                  return res.session||null;
++                });
++              }
+             }catch{}
+           })().finally(()=>pending.details.delete(reqId));
+           pending.details.set(reqId,req);
+@@ -3319,13 +3349,35 @@
+       },[selectedId,scopedConvId]);
+ 
+       R.useEffect(()=>{
+-        // 调整轮询频率只更换定时器，不影响已经发出的详情请求。
++        if(typeof env.onExternalWorkerPush!=='function')return;
++        return env.onExternalWorkerPush(pushed=>{
++          if(unmountedRef.current||!pushed?.sessionId)return;
++          cacheExternalDetail(pushed.sessionId,pushed);
++          if(String(pushed.sessionId)===selectedIdRef.current){
++            setDetail(prev=>{
++              if(prev&&prev.sessionId===pushed.sessionId&&prev.updatedAt===pushed.updatedAt&&prev.status===pushed.status&&prev.phase===pushed.phase)return prev;
++              return pushed;
++            });
++          }
++          if(pushed.status!=='running'){
++            void refreshStatus(scopedConvIdRef.current);
++          }
++        });
++      },[]);
++
++      R.useEffect(()=>{
+         const timer=setInterval(()=>{
+           void refreshStatus(scopedConvIdRef.current);
++        },statusPollDelay);
++        return()=>clearInterval(timer);
++      },[statusPollDelay]);
++
++      R.useEffect(()=>{
++        const timer=setInterval(()=>{
+           void refreshDetail(selectedIdRef.current);
+-        },pollDelay);
++        },detailPollDelay);
+         return()=>clearInterval(timer);
+-      },[pollDelay]);
++      },[detailPollDelay]);
+ 
+       R.useEffect(()=>{
+         if(!isSelectedRunning)return;
+@@ -3480,11 +3532,40 @@
+         if(isDocked)env.selectAuxSubagent?.(next);
+       };
+ 
++      const canSteerRunning=Boolean(isSelectedRunning&&session?.canSteer&&typeof env.steerExternalWorker==='function');
++
+       const handleSend=async()=>{
+         const prevDraft=String(draft||'');
+         const prevQuotes=quotes;
+         const prompt=composeSubagentPromptWithQuotes(prevQuotes,prevDraft);
+-        if(!selectedId||!prompt||sending||isSelectedRunning||typeof env.sendExternalWorkerMessage!=='function')return;
++        if(!selectedId||!prompt||sending)return;
++        if(isSelectedRunning){
++          if(!canSteerRunning)return;
++          setSending(true);
++          setSendError('');
++          setDraft('');
++          setQuotes([]);
++          setSelectionQuote(null);
++          if(inputRef.current?.style)inputRef.current.style.height='auto';
++          try{
++            const res=await env.steerExternalWorker(selectedId,prompt);
++            if(res?.ok===false){
++              setDraft(prevDraft);
++              setQuotes(prevQuotes);
++              setSendError(res.error||text('插话失败','Failed to steer subagent'));
++            }else{
++              void refreshDetail(selectedId);
++            }
++          }catch(err){
++            setDraft(prevDraft);
++            setQuotes(prevQuotes);
++            setSendError(err?.message||text('插话失败','Failed to steer subagent'));
++          }finally{
++            setSending(false);
++          }
++          return;
++        }
++        if(typeof env.sendExternalWorkerMessage!=='function')return;
+         setSending(true);
+         setSendError('');
+         setDraft('');
+@@ -3733,38 +3814,49 @@
+         const isFailed=!isRunning&&tc?.ok===false;
+         const dataOk=isRunning?undefined:isFailed?'false':'true';
+         const name=String(tc?.name||'tool');
+-        const targetText=tc?.path?baseNameOf(tc.path):String(tc?.summary||'');
+-        const cleanSummary=!isFailed&&/^exit 0\b/i.test(targetText)?(typeof tc?.args?.command==='string'?tc.args.command.replace(/^["']?[^"']*pwsh(?:\.exe)?["']?\s+-Command\s+/i,'').replace(/^['"]|['"]$/g,'').trim().slice(0,90):''):targetText;
++        const displayVerb=formatSubagentToolVerb(name);
++        const toolKind=classifySubagentTool(name);
++        const rawOutStr=typeof tc?.output==='string'?tc.output:'';
++        const cmdBlockMatch=rawOutStr.match(/^\[CMD\]\n([\s\S]*?)\n\[\/CMD\]\n?([\s\S]*)$/);
++        const parsedCmdText=cmdBlockMatch?cmdBlockMatch[1].trim():(typeof tc?.args?.command==='string'?tc.args.command.replace(/^["']?[^"']*pwsh(?:\.exe)?["']?\s+-Command\s+/i,'').replace(/^['"]|['"]$/g,'').trim():'');
++        const parsedOutBody=cmdBlockMatch?cmdBlockMatch[2].trim():(tc?.output==null?'':(typeof tc.output==='string'?tc.output:JSON.stringify(tc.output,null,2)));
++        const rawOutFirstLine=(parsedCmdText||rawOutStr).split(/\r?\n/)[0]?.trim()||'';
++        const cmdFromOut=rawOutFirstLine.startsWith('$ ')?rawOutFirstLine.slice(2).trim().slice(0,80):rawOutFirstLine.slice(0,80);
++        const targetText=tc?.path?baseNameOf(tc.path):(String(tc?.summary||'')||cmdFromOut);
++        const cleanSummary=!isFailed&&/^exit 0\b/i.test(targetText)?(parsedCmdText?parsedCmdText.slice(0,90):cmdFromOut):targetText;
+         const added=Number(tc?.added)||0;
+         const removed=Number(tc?.removed)||0;
+         const dur=formatStepDur(Number(tc?.durationMs));
+-        const argsText=tc?.args==null?'':(typeof tc.args==='string'?tc.args:JSON.stringify(tc.args,null,2));
+-        const outputText=tc?.output==null?'':(typeof tc.output==='string'?tc.output:JSON.stringify(tc.output,null,2));
+-        const hasDetail=Boolean(argsText||outputText);
++        const argsText=parsedCmdText?'':(tc?.args==null?'':(typeof tc.args==='string'?tc.args:JSON.stringify(tc.args,null,2)));
++        const outputText=parsedOutBody;
++        const hasDetail=Boolean(parsedCmdText||argsText||outputText);
+         const toolIconName=subagentToolIcon(name);
++        const showFileIconBeforeTarget=toolKind!=='terminal';
+         const rowInner=(withChev)=>h(R.Fragment,null,
+-          isRunning?icon('progress_activity',13,{className:'animate-spin',style:{color:'var(--muted-foreground)',flexShrink:0}})
+-            :(!isFailed&&toolIconName==='web'
+-              ?globeIcon(13,{style:{color:'var(--muted-foreground)',flexShrink:0,display:'block'}})
+-              :icon(isFailed?'error':toolIconName,13,{style:{color:isFailed?'var(--error)':'var(--muted-foreground)',flexShrink:0}})),
+-          h('span',{className:'pt-subws-tool-name',translate:'no'},name),
++          isRunning&&icon('progress_activity',13,{className:'animate-spin',style:{color:'var(--muted-foreground)',flexShrink:0}}),
++          h('span',{className:'pt-subws-tool-name'},displayVerb),
++          !isRunning&&showFileIconBeforeTarget&&(!isFailed&&toolIconName==='web'
++            ?globeIcon(13,{style:{color:'var(--muted-foreground)',flexShrink:0,display:'block'}})
++            :icon(isFailed?'error':toolIconName,13,{style:{color:isFailed?'var(--error)':'var(--muted-foreground)',flexShrink:0}})),
+           cleanSummary&&h('span',{className:'pt-subws-tool-summary',translate:'no','data-pt-tip':tc?.path||cleanSummary,'data-pt-tip-place':'top'},cleanSummary),
++          isFailed&&h('span',{style:{color:'var(--error)',fontSize:11.5,flexShrink:0}},text('执行失败','Failed')),
+           h('span',{className:'pt-subws-tool-meta'},
+             added>0&&h('span',{className:'pt-diff-add',translate:'no'},`+${added}`),
+             removed>0&&h('span',{className:'pt-diff-del',translate:'no'},`-${removed}`),
+-            dur&&h('span',{translate:'no'},dur),
+             withChev&&hasDetail&&icon('chevron_right',14,{className:'pt-subws-think-chev','aria-hidden':true})));
+         if(!hasDetail){
+           return h('div',{key:`tc-${toolKey}`,className:'pt-subws-tool','data-ok':dataOk,'data-testid':`agy-subws-tool-${toolKey}`},
+             h('div',{className:'pt-subws-tool-btn','data-testid':`agy-subws-tool-toggle-${toolKey}`,style:{cursor:'default'}},rowInner(false)));
+         }
++        const cwdTail=session?.cwd?baseNameOf(session.cwd):'';
++        const cwdSep=session?.cwd&&session.cwd.includes('\\')?'\\':'/';
++        const promptPrefix=cwdTail?`...${cwdSep}${cwdTail} $`:'$';
+         const detailEl=h('div',{className:'pt-subws-tool-detail','data-testid':`agy-subws-tool-detail-${toolKey}`},
+-          argsText&&h(R.Fragment,null,
+-            h('div',{className:'pt-subws-tool-label'},text('参数','Arguments')),
+-            h('pre',{className:'pt-subws-pre',translate:'no'},argsText)),
+-          outputText&&h(R.Fragment,null,
+-            h('div',{className:'pt-subws-tool-label'},text('输出','Output')),
+-            h('pre',{className:'pt-subws-pre',translate:'no'},outputText)));
++          parsedCmdText&&h('pre',{className:'pt-subws-term-cmd',translate:'no'},
++            h('span',{className:'pt-subws-term-prompt'},promptPrefix),
++            parsedCmdText),
++          !parsedCmdText&&argsText&&h('pre',{className:'pt-subws-term-cmd',translate:'no'},argsText),
++          outputText&&h('pre',{className:'pt-subws-term-out',translate:'no'},outputText));
+         if(NativeK0){
+           return h('div',{key:`tc-${toolKey}`,className:'pt-subws-tool','data-ok':dataOk,'data-testid':`agy-subws-tool-${toolKey}`},
+             h(NativeK0,{
+@@ -3786,39 +3878,8 @@
+ 
+       const renderThinkingNode=seg=>{
+         const thinkKey=seg.key;
+-        const thinkStateKey=`${selectedId}:${thinkKey}`;
+-        const thinkOpen=expandedThinking[thinkStateKey]??Boolean(seg.isActive);
+-        const thinkSec=Number(seg.thinkingDurationMs)>=1000?Math.max(1,Math.round(Number(seg.thinkingDurationMs)/1000)):0;
+-        const thinkLabel=seg.isActive
+-          ?text('正在思考…','Thinking…')
+-          :(thinkSec>0
+-              ?subLabel(`思考了 ${thinkSec} 秒`,`Thought for ${thinkSec}s`)
+-              :text('思考过程','Thinking'));
+-        const bodyEl=h('div',{className:'pt-subws-think-body','data-testid':`agy-subws-thinking-body-${thinkKey}`},seg.thinking);
+-        if(NativeK0){
+-          return h('div',{key:`think-${thinkKey}`,className:'pt-subws-k0-wrap'},
+-            h(NativeK0,{
+-              key:`think-${thinkStateKey}`,
+-              defaultExpanded:Boolean(seg.isActive),
+-              isActive:Boolean(seg.isActive),
+-              maxHeight:200,
+-              autoScroll:true,
+-              smoothScroll:false,
+-              dataTestId:`agy-subws-thinking-toggle-${thinkKey}`,
+-              trigger:expanded=>h(R.Fragment,null,
+-                renderNativeShimmerText(thinkLabel,Boolean(seg.isActive)&&!expanded))
+-            },bodyEl));
+-        }
+-        return h('details',{key:`think-${thinkStateKey}`,className:'pt-subws-details',open:thinkOpen||undefined},
+-          h('summary',{
+-            className:'pt-subws-think-btn',
+-            'aria-expanded':thinkOpen,
+-            'data-testid':`agy-subws-thinking-toggle-${thinkKey}`,
+-            onClick:e=>{e?.preventDefault?.();setExpandedThinking(prev=>({...prev,[thinkStateKey]:!thinkOpen}));}
+-          },
+-            renderNativeShimmerText(thinkLabel,Boolean(seg.isActive)&&!thinkOpen),
+-            icon('chevron_right',14,{className:'pt-subws-think-chev','aria-hidden':true})),
+-          thinkOpen&&bodyEl);
++        return h('div',{key:`think-${thinkKey}`,className:'pt-subws-commentary','data-testid':`agy-subws-thinking-body-${thinkKey}`},
++          h(NativeSubagentMarkdown,{markdown:seg.thinking,className:'pt-subws-md'}));
+       };
+ 
+       const renderToolGroup=(seg,ti,turnStartedAt)=>{
+@@ -3834,13 +3895,9 @@
+             :renderToolCall(item.tc,ti,item.stepIndex,item.callIndex)));
+         const buildTriggerContent=expanded=>h(R.Fragment,null,
+           renderNativeShimmerText(groupLabel,Boolean(seg.isActive)&&!expanded),
+-          seg.isActive&&startedAtMs>0&&h('span',{
+-            'data-testid':'tool-group-elapsed',
+-            className:'shrink-0 pl-1.5 text-muted-foreground tabular-nums'
+-          },formatNativeElapsed(nowMs-startedAtMs)),
+           !seg.isActive&&failedCount>0&&h('span',{className:'pt-subws-group-err',translate:'no'},subLabel(`${failedCount} 项失败`,`${failedCount} failed`)));
+         if(NativeK0){
+-          return h('div',{key:`tg-${groupKey}`,className:'pt-subws-k0-wrap','data-testid':`agy-subws-tool-group-${groupKey}`,'data-active':seg.isActive?'true':'false'},
++          return h('div',{key:`tg-${groupKey}`,className:'pt-subws-k0-wrap pt-subws-group-k0','data-testid':`agy-subws-tool-group-${groupKey}`,'data-active':seg.isActive?'true':'false'},
+             h(NativeK0,{
+               defaultExpanded:Boolean(seg.isActive),
+               isActive:Boolean(seg.isActive),
+@@ -3879,6 +3936,53 @@
+         const isTurnTerminal=['completed','failed','timeout','aborted','stale'].includes(turn?.status);
+         const isTurnRunning=isLastTurn&&!isTurnTerminal&&isSelectedRunning;
+         const segments=buildSubagentTurnSegments(steps,ti,isTurnRunning,showFinal);
++        const turnDurMs=isTurnRunning&&turn?.startedAt
++          ?Math.max(Number(turn?.durationMs)||0,nowMs-Number(turn.startedAt))
++          :(Number(turn?.durationMs)||0);
++        const lastSeg=segments.length>0?segments[segments.length-1]:null;
++        const trailingAnswerSeg=!showFinal&&lastSeg&&lastSeg.type==='text'?lastSeg:null;
++        const workSegments=trailingAnswerSeg?segments.slice(0,-1):segments;
++        const hasWorkSteps=workSegments.length>0;
++        const workKey=`${selectedId}:work-${ti}`;
++        const workOpen=expandedThinking[workKey]??isTurnRunning;
++        const workLabel=isTurnRunning
++          ?subLabel(`思考中… ${formatNativeElapsed(turnDurMs)}`,`Thinking… ${formatNativeElapsed(turnDurMs)}`)
++          :(turnDurMs>=1000
++              ?subLabel(`已执行 ${formatNativeElapsed(turnDurMs)}`,`Worked for ${formatNativeElapsed(turnDurMs)}`)
++              :text('执行过程','Worked'));
++        const workBody=hasWorkSteps?h('div',{className:'pt-subws-work-body'},
++          ...workSegments.map(seg=>{
++            if(seg.type==='steer'){
++              return h('div',{key:`steer-${seg.key}`,className:'pt-ext-user-bubble-row','data-testid':`agy-subws-steer-${seg.key}`},
++                h('div',{className:'pt-ext-user-bubble-frame'},
++                  h('div',{className:'pt-ext-user-bubble-inner'},seg.text)));
++            }
++            if(seg.type==='thinking')return renderThinkingNode(seg);
++            if(seg.type==='toolGroup')return renderToolGroup(seg,ti,turn?.startedAt);
++            return h(NativeSubagentMarkdown,{key:`md-${seg.key}`,markdown:seg.text,className:'pt-subws-md',testId:`agy-subws-step-text-${seg.key}`});
++          })):null;
++        const workBlock=hasWorkSteps?(NativeK0
++          ?h('div',{className:'pt-subws-k0-wrap pt-subws-work-k0','data-testid':`agy-subws-work-${ti}`},
++              h(NativeK0,{
++                key:`work-${workKey}`,
++                defaultExpanded:Boolean(isTurnRunning),
++                isActive:Boolean(isTurnRunning),
++                maxHeight:640,
++                autoScroll:true,
++                smoothScroll:false,
++                dataTestId:`agy-subws-work-toggle-${ti}`,
++                trigger:()=>renderNativeShimmerText(workLabel,Boolean(isTurnRunning))
++              },workBody))
++          :h('details',{className:'pt-subws-details','data-testid':`agy-subws-work-${ti}`,open:workOpen||undefined},
++              h('summary',{
++                className:'pt-subws-think-btn',
++                'aria-expanded':workOpen,
++                'data-testid':`agy-subws-work-toggle-${ti}`,
++                onClick:e=>{e?.preventDefault?.();setExpandedThinking(prev=>({...prev,[workKey]:!workOpen}));}
++              },
++                renderNativeShimmerText(workLabel,Boolean(isTurnRunning)&&!workOpen),
++                icon('chevron_right',14,{className:'pt-subws-think-chev','aria-hidden':true})),
++              workOpen&&workBody)):null;
+         return h('div',{key:turn?.id||`turn-${ti}`,className:'pt-subws-turn','data-testid':`agy-subws-turn-${ti}`},
+           rawPrompt&&h('div',{className:'pt-ext-user-bubble-row'},
+             h('div',{className:'pt-ext-user-bubble-frame','data-testid':`agy-subws-prompt-frame-${ti}`},
+@@ -3892,11 +3996,8 @@
+                       onClick:()=>setExpandedPrompts(prev=>({...prev,[promptKey]:!prev[promptKey]}))
+                     },promptOpen?text('收起','Collapse'):text('展开','Expand')))
+                 :h('div',{className:'pt-ext-user-bubble-inner','data-testid':`agy-subws-prompt-${ti}`},rawPrompt))),
+-          ...segments.map(seg=>{
+-            if(seg.type==='thinking')return renderThinkingNode(seg);
+-            if(seg.type==='toolGroup')return renderToolGroup(seg,ti,turn?.startedAt);
+-            return h(NativeSubagentMarkdown,{key:`md-${seg.key}`,markdown:seg.text,className:'pt-subws-md',testId:`agy-subws-step-text-${seg.key}`});
+-          }),
++          workBlock,
++          trailingAnswerSeg&&h(NativeSubagentMarkdown,{key:`md-${trailingAnswerSeg.key}`,markdown:trailingAnswerSeg.text,className:'pt-subws-md',testId:`agy-subws-step-text-${trailingAnswerSeg.key}`}),
+           showFinal&&h(NativeSubagentMarkdown,{markdown:finalText,className:'pt-subws-md',testId:`agy-subws-final-${ti}`}),
+           turn?.error&&h('div',{className:'pt-proxy-feedback','data-tone':'error',role:'alert','data-testid':`agy-subws-turn-error-${ti}`},String(turn.error)),
+           renderChangedFilesCard(turn?.touchedFiles,String(ti)));
+@@ -4130,8 +4231,8 @@
+                       sessionFiles.length>0&&renderChangedFilesCard(sessionFiles,'session'),
+                       isLoadingDetail
+                         ?renderDetailLoading()
+-                        :isSelectedRunning&&h('div',{className:'pt-subws-live','data-testid':'agy-subws-live-status'},
+-                          renderNativeShimmerText(livePhaseLabel,true))))),
++                        :isSelectedRunning&&totalSteps===0&&h('div',{className:'pt-subws-live','data-testid':'agy-subws-live-status'},
++                          renderNativeShimmerText(text('正在启动…','Starting…'),true))))),
+             h('div',{className:'pt-subws-composer-wrap pt-subws-composer-inner'},
+               h('div',{className:'pt-subws-composer'},
+                 clearState.error&&h('div',{className:'pt-proxy-feedback','data-tone':'error',role:'alert','data-testid':'agy-subws-clear-error'},clearState.error),
+@@ -4152,9 +4253,13 @@
+                   className:'pt-subws-input',
+                   rows:1,
+                   value:draft,
+-                  disabled:!selectedId||isSelectedRunning||sending,
+-                  placeholder:text('向子智能体发消息…','Message subagent…'),
+-                  'aria-label':text('向子智能体发消息…','Message subagent…'),
++                  disabled:!selectedId||(isSelectedRunning&&!canSteerRunning)||sending,
++                  placeholder:canSteerRunning
++                    ?text('运行中可输入插话指令（turn/steer）…','Steer running subagent…')
++                    :text('向子智能体发消息…','Message subagent…'),
++                  'aria-label':canSteerRunning
++                    ?text('运行中可输入插话指令（turn/steer）…','Steer running subagent…')
++                    :text('向子智能体发消息…','Message subagent…'),
+                   'data-testid':'agy-ext-subagent-input',
+                   onChange:e=>{
+                     setDraft(e?.target?.value??'');
+@@ -4194,17 +4299,29 @@
+                       onClick:()=>{void handleCopyResume();}
+                     },icon(copiedResume?'check':'terminal',15,{'aria-hidden':true})),
+                     isSelectedRunning
+-                      ?h(Uy,{
+-                          variant:'secondary',
+-                          size:'sm',
+-                          type:'button',
+-                          className:'pt-subws-stop-btn',
+-                          disabled:aborting,
+-                          'data-testid':'agy-ext-subagent-stop',
+-                          onClick:()=>{void handleAbort();}
+-                        },
+-                          icon('stop_circle',15,{'aria-hidden':true}),
+-                          h('span',null,aborting?text('停止中…','Stopping…'):text('停止','Stop')))
++                      ?h(R.Fragment,null,
++                          canSteerRunning&&canSend&&h(Uy,{
++                            variant:'primary',
++                            size:'sm',
++                            type:'button',
++                            className:'pt-subws-stop-btn',
++                            disabled:sending,
++                            'data-testid':'agy-ext-subagent-steer',
++                            onClick:()=>{void handleSend();}
++                          },
++                            icon('arrow_upward',14,{'aria-hidden':true}),
++                            h('span',null,text('插话','Steer'))),
++                          h(Uy,{
++                            variant:'secondary',
++                            size:'sm',
++                            type:'button',
++                            className:'pt-subws-stop-btn',
++                            disabled:aborting,
++                            'data-testid':'agy-ext-subagent-stop',
++                            onClick:()=>{void handleAbort();}
++                          },
++                            icon('stop_circle',15,{'aria-hidden':true}),
++                            h('span',null,aborting?text('停止中…','Stopping…'):text('停止','Stop'))))
+                       :h(Uy,{
+                           variant:'primary',
+                           size:'icon',
+diff --git a/lib/native-ui.js b/lib/native-ui.js
+index 25abcd7..ea3d3bc 100644
+--- a/lib/native-ui.js
++++ b/lib/native-ui.js
+@@ -5725,7 +5725,22 @@
+         });
+       },
+       getExternalWorkerDetail: sessionId => request('external.workers.detail', { sessionId: String(sessionId || '') }, 10000),
++      onExternalWorkerPush: listener => {
++        if (typeof listener !== 'function') return () => {};
++        const set = globalThis.__agyExternalPushListeners || (globalThis.__agyExternalPushListeners = new Set());
++        if (!globalThis.__agyExternalSessionPush) {
++          globalThis.__agyExternalSessionPush = session => {
++            if (!session || typeof session !== 'object') return;
++            for (const fn of [...set]) {
++              try { fn(session); } catch {}
++            }
++          };
++        }
++        set.add(listener);
++        return () => { set.delete(listener); };
++      },
+       sendExternalWorkerMessage: (sessionId, prompt, permission) => request('external.workers.send', { sessionId: String(sessionId || ''), prompt: String(prompt || ''), ...(permission !== undefined ? { permission } : {}) }, 15000),
++      steerExternalWorker: (sessionId, instruction) => request('external.workers.steer', { sessionId: String(sessionId || ''), instruction: String(instruction || '') }, 10000),
+       abortExternalWorker: sessionId => {
+         const id = sessionId && typeof sessionId === 'object' ? String(sessionId.sessionId ?? '').trim() : String(sessionId ?? '').trim();
+         return request('external.workers.abort', { sessionId: id }, 10000);
+diff --git a/lib/update-manager.mjs b/lib/update-manager.mjs
+index f7c1d43..cc8e55c 100644
+--- a/lib/update-manager.mjs
++++ b/lib/update-manager.mjs
+@@ -722,6 +722,39 @@ export async function runUpdateJob(plan,{fetcher,verify=verifyInstalledRuntime,c
+   if (plan.lockNonce) activeUpdateJobs.add(plan.lockNonce);
+   const setState = (status, details) => writeState(paths, { status, version, attemptId, ...details });
+   try{
++    const localForkPath = assertPinnedPath(paths, join(paths.data, 'local-fork.json'));
++    if (existsSync(localForkPath)) {
++      let forkCfg = null;
++      try { forkCfg = JSON.parse(readFileSync(localForkPath, 'utf8')); } catch {}
++      const updaterScript = typeof forkCfg?.updaterScript === 'string' ? forkCfg.updaterScript.trim() : '';
++      if (forkCfg?.enabled !== false && updaterScript && existsSync(updaterScript)) {
++        if (isAutomatic && checkExternalRuntimeBusy(paths.data)) {
++          setState('skipped', { reason: EXTERNAL_WORKERS_ACTIVE_REASON });
++          return { status: 'skipped', reason: EXTERNAL_WORKERS_ACTIVE_REASON, version, ...(attemptId ? { attemptId } : {}) };
++        }
++        setState('installing');
++        const forkResult = await new Promise((resolveFork, rejectFork) => {
++          const child = spawn(process.execPath, [updaterScript, '--version', version, '--home', home], {
++            cwd: dirname(updaterScript),
++            env,
++            shell: false,
++            windowsHide: true,
++            stdio: ['ignore', 'pipe', 'pipe']
++          });
++          let out = '';
++          let errOut = '';
++          child.stdout?.setEncoding('utf8').on('data', c => { out = (out + c).slice(-4000); });
++          child.stderr?.setEncoding('utf8').on('data', c => { errOut = (errOut + c).slice(-4000); });
++          child.once('error', rejectFork);
++          child.once('close', code => {
++            if (code === 0) resolveFork({ status: 'completed', version, patchedFork: true, output: out.trim() });
++            else rejectFork(new Error((errOut || out || `本地补丁更新脚本退出码 ${code}`).trim()));
++          });
++        });
++        setState('completed');
++        return forkResult;
++      }
++    }
+     const doFetch=fetcher||createUpdateFetcher({home});
+     setState('downloading');
+     let expected=asset.sha256;
+diff --git a/scripts/external-agent-mcp.mjs b/scripts/external-agent-mcp.mjs
+index 3161b7a..0088c48 100644
+--- a/scripts/external-agent-mcp.mjs
++++ b/scripts/external-agent-mcp.mjs
+@@ -307,6 +307,25 @@ export const TOOLS = [
+       },
+       additionalProperties: false
+     }
++  },
++  {
++    name: 'external_steer_worker',
++    description: 'Send a live mid-flight steering instruction (turn/steer) to a currently running external subagent worker (such as Codex App-Server) without interrupting or restarting its turn.',
++    inputSchema: {
++      type: 'object',
++      properties: {
++        sessionId: {
++          type: 'string',
++          description: 'Active worker sessionId returned by external_worker_run or external_list_workers.'
++        },
++        instruction: {
++          type: 'string',
++          description: 'Mid-flight steering instruction to inject into the running worker.'
++        }
++      },
++      required: ['sessionId', 'instruction'],
++      additionalProperties: false
++    }
+   }
+ ];
+ 
+@@ -1729,6 +1748,10 @@ export function createExternalAgentMcpServer({
+         });
+       } else if (name === 'external_wait_workers') {
+         payload = await handleExternalWaitWorkers(args, { signal });
++      } else if (name === 'external_steer_worker') {
++        payload = typeof service.steerWorker === 'function'
++          ? service.steerWorker({ sessionId: args.sessionId, instruction: args.instruction })
++          : { ok: false, code: 'unsupported', error: 'steerWorker is unavailable' };
+       } else {
+         return {
+           isError: true,

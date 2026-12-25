@@ -1,0 +1,58 @@
+{
+  "name": "agy-for-codex",
+  "version": "1.0.0",
+  "description": "Cross-platform Gemini (Antigravity ACP) subagent bridge & native-integrated UI for OpenAI Codex Desktop.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Nefelibata-D/Agy-Codex-Bridge.git"
+  },
+  "type": "module",
+  "os": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "bin": {
+    "agy-for-codex": "./bin/agy-for-codex.mjs"
+  },
+  "files": [
+    "bin/agy-for-codex.mjs",
+    "scripts/agy-acp.mjs",
+    "scripts/cdp-host.mjs",
+    "scripts/client-embed.js",
+    "scripts/install-shortcut.ps1",
+    "scripts/launch-codex.vbs",
+    "scripts/launcher.mjs",
+    "scripts/mcp-server.mjs",
+    "scripts/paths.mjs",
+    "scripts/setup.mjs",
+    "scripts/updater.mjs",
+    "skills/agy-for-codex/SKILL.md",
+    "ui/dist/",
+    "README.md"
+  ],
+  "keywords": [
+    "codex",
+    "openai",
+    "gemini",
+    "antigravity",
+    "acp",
+    "mcp",
+    "subagent"
+  ],
+  "scripts": {
+    "build:ui": "pnpm --dir ui build",
+    "prepack": "npm run build:ui",
+    "setup": "node bin/agy-for-codex.mjs setup",
+    "uninstall:bridge": "node bin/agy-for-codex.mjs uninstall",
+    "doctor": "node bin/agy-for-codex.mjs doctor",
+    "launch": "node bin/agy-for-codex.mjs launch",
+    "host": "node bin/agy-for-codex.mjs host",
+    "mcp": "node bin/agy-for-codex.mjs mcp",
+    "verify:ui": "python scripts/verify-ui-parity.py"
+  }
+}

@@ -1,0 +1,14 @@
+# Reference & generated artifacts
+codex-plugin-cc/
+**/agy-powertools/
+.generated/
+.codex-bridge/
+**/.state/
+**/ui/dist/
+
+# Node / Packages / OS
+**/node_modules/
+*.tgz
+*.log
+.DS_Store
+Thumbs.db

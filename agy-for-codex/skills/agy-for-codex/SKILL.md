@@ -1,0 +1,42 @@
+---
+name: agy-for-codex
+description: Delegate tasks, architecture reviews, second-opinion analysis, or multi-turn collaboration to local Google Antigravity (Gemini) subagents via the `agy_for_codex` MCP server. Use whenever the user asks to call Gemini, ask Antigravity, compare with Gemini, or steer/inspect a running Gemini subagent.
+---
+
+# Collaborating with Gemini (`agy_for_codex` MCP)
+
+You have access to the local `agy_for_codex` MCP server, which bridges directly to official `agy acp` (Antigravity / Gemini) and streams live progress into Codex Desktop's right-side **Gemini** panel.
+
+## Core Tools
+
+| Tool | Purpose |
+| :--- | :--- |
+| `agy_run` | Start a new Gemini subagent or continue an existing one (`taskId` / `sessionId`). |
+| `agy_status` | Check a subagent's live status, timeline, and output (optionally `wait: true`). |
+| `agy_steer` | Interrupt a running Gemini subagent mid-flight and immediately redirect it in the same session. |
+| `agy_list` | List active and recent Gemini subagents (use to recover after disconnects or find `taskId`). |
+| `agy_cancel` | Cancel a running Gemini subagent. |
+| `agy_set_config` | Change `model`, `mode`, or `thoughtLevel` on an active session. |
+| `agy_fork` | Fork an existing Gemini session into an independent branch. |
+
+## Best Practices
+
+1. **Always pass `cwd` and a concise `title`**:
+   - Set `cwd` to the current project root so Gemini reads the right repository.
+   - Set `title` to a short 2–5 word task label (displayed in Codex's right panel and Summary drawer).
+2. **Choose `wait` intentionally**:
+   - **Default `wait: true`** (recommended) for Q&A, code review, architecture debates, and multi-turn back-and-forth.
+   - Use **`wait: false`** when you want to do concurrent local work or manage multiple Gemini subagents manually, then call `agy_status({ taskId, wait: true })` when ready.
+   - You can also launch multiple `agy_run` calls concurrently to fan out independent review angles (e.g. frontend / backend / tests).
+3. **Reuse `taskId` for follow-ups**:
+   - When continuing a conversation or asking follow-up questions to the same Gemini subagent, pass its `taskId` to `agy_run` instead of spawning a new session.
+4. **Choose the right permission `mode`**:
+   - `"plan"`: Read-only analysis, code review, architecture discussion, planning (recommended default for reviews).
+   - `"default"` or `"accept-edits"`: When Gemini may edit files or run commands that should prompt the user in Codex Desktop's approval card.
+   - `"auto"`: Only when the user explicitly asks for fully autonomous execution without approval prompts.
+5. **Mid-flight steer & user intervention**:
+   - To redirect a running Gemini subagent, call `agy_steer({ taskId, prompt })`. It cancels the current turn and immediately continues in the same session while resetting the wait deadline.
+   - If a tool response includes `interventionCount > 0`, the user directly steered Gemini from the UI during execution — honor the user's steered direction instead of reverting to the original instruction.
+6. **Disconnect & timeout recovery**:
+   - `agy_for_codex` runs on a persistent local broker (`127.0.0.1:18929`). If an MCP call times out (`status: "running"`) or disconnects, Gemini keeps running in the background.
+   - Call `agy_list` to find the `taskId`, then call `agy_status({ taskId, wait: true })` (or `includeTimeline: true` for live progress) to resume without restarting the task.

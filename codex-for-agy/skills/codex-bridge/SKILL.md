@@ -1,0 +1,73 @@
+---
+name: codex-bridge
+description: >-
+  Bridge Antigravity to local OpenAI Codex via `codex app-server` (JSON-RPC 2.0),
+  registered as a Powertools Companion Subagent Adapter (`mod:codex-appserver`)
+  with direct MCP execution (`external_worker_run`, `external_steer_worker`,
+  `external_wait_workers`) plus CLI/Dashboard for `review`, `adversarial-review`,
+  `delete`, `threads`, and `transfer`.
+---
+
+# Codex App-Server Bridge
+
+## 1. Fast Path: Direct MCP Calls (No Exploration Needed)
+
+Do **not** inspect `mcp/agy-powertools_external/*.json`, `external-subagent/SKILL.md`, or `external_list_workers` before calling Codex unless you need to look up an existing `sessionId`. Call `call_mcp_tool` directly with `ServerName: "agy-powertools_external"`:
+
+### Start or continue a Codex worker (`external_worker_run`)
+```json
+{
+  "prompt": "Task description for Codex",
+  "cwd": "<absolute workspace path>",
+  "role": "Codex Worker",
+  "permission": "read-only",
+  "waitMs": 0
+}
+```
+- Omit `target` and `reasoningEffort` to use the user's configured default (`mod:codex-appserver`) without hitting lock errors.
+- Use `permission: "workspace-write"` only when the user wants Codex to edit files.
+- Use `waitMs: 0` when you want immediate background launch (e.g. to steer mid-flight or run parallel workers); otherwise omit `waitMs` to wait synchronously up to the default timeout.
+- To continue an existing conversation after a turn finishes, pass the previous `sessionId` alongside the new `prompt` (reuses the same persistent Codex thread via `thread/resume`).
+
+### Mid-flight steer while running (`external_steer_worker`)
+```json
+{
+  "sessionId": "<active sessionId>",
+  "instruction": "Mid-flight course correction or extra constraint"
+}
+```
+- Injects live `turn/steer` into the running Codex turn without restarting or interrupting it.
+
+### Wait for background worker(s) (`external_wait_workers`)
+```json
+{
+  "members": [{ "sessionId": "<active sessionId>" }],
+  "until": "all",
+  "waitMs": 0
+}
+```
+- When the response returns `wakeArmed: true`, **stop polling and end your turn immediately**; Antigravity will wake you automatically when Codex finishes.
+
+### Discover existing workers (`external_list_workers`)
+- Call with `{}` only when you need to find an active `sessionId` started earlier.
+
+## 2. CLI-Only Operations (`codex-bridge.mjs`)
+
+Use CLI directly (foreground mode, `BypassSandbox: true` on Windows) only for capabilities outside the Powertools subagent flow:
+```bash
+node "${PLUGIN_ROOT}/scripts/codex-bridge.mjs" <command> [options] [args...]
+```
+*(Fallback path if `${PLUGIN_ROOT}` is unset: `~/.gemini/config/plugins/agy-powertools-mods-codex-appserver/scripts/codex-bridge.mjs`.)*
+
+- `review [--base <ref>]` — native read-only Codex code review.
+- `adversarial-review [--base <ref>] "<focus>"` — challenge review focusing on specific risks.
+- `threads [--all] [--limit <n>]` — list native Codex threads.
+- `delete <jobId|--completed|--all> [--keep-thread]` — cascade delete local job records + Codex native thread (`thread/delete`).
+- `transfer --source <transcript.jsonl> [--title <name>]` — migrate an Antigravity transcript into a native Codex thread.
+- `projects` / `models` / `setup` — inspect registered Codex projects, models, and auth/runtime health.
+
+## 3. Project Alignment & Safety
+
+- Subdirectories inside a registered Codex project are automatically aligned to that project's canonical root path; unregistered directories run cleanly against the workspace root (set `CODEX_BRIDGE_STRICT_PROJECT=1` to enforce strict project-only blocking).
+- Read-only runs may execute concurrently; concurrent `--write` CLI runs trigger `PreToolUse` (`hooks.json`) confirmation.
+- After `review` / `adversarial-review`, present findings ordered by severity with file paths and line numbers, then wait for the user to confirm before applying fixes.
