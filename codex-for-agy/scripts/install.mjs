@@ -117,7 +117,13 @@ function main() {
     return;
   }
 
-  // 2. Patch & install Agy Powertools
+  // 2. Pre-configure Powertools settings BEFORE installing Powertools so its installer
+  //    immediately syncs optional external-subagent assets (mcp_config.json, hooks.json, SKILL.md).
+  if (!opts.noConfigure) {
+    configurePowertoolsSettings(opts.home);
+  }
+
+  // 3. Patch & install Agy Powertools
   if (major < 22 || (major === 22 && minor < 13)) {
     throw new Error(`安装 Agy Powertools 补丁需要 Node.js >= 22.13（当前为 ${process.versions.node}），或改用 --plugin-only。`);
   }
@@ -127,7 +133,7 @@ function main() {
   if (opts.skipFetch) updateArgs.push("--skip-fetch");
   runStep("拉取并安装带补丁的 Agy Powertools", process.execPath, updateArgs, BRIDGE_ROOT);
 
-  // 3. Dynamically register local-fork.json (zero hardcoded paths)
+  // 4. Dynamically register local-fork.json (zero hardcoded paths)
   const localForkPath = path.join(
     opts.home,
     ".gemini",
@@ -143,10 +149,6 @@ function main() {
     "utf8"
   );
   console.log(`\n==> 已写入自动更新重放钩子: ${localForkPath}`);
-
-  if (!opts.noConfigure) {
-    configurePowertoolsSettings(opts.home);
-  }
 
   console.log("\n全部安装完成！重新打开 Antigravity 即可直接让 Gemini 委派任务给 Codex（无需手动翻设置开开关）。");
 }
