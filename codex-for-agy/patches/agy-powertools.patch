@@ -565,7 +565,7 @@ index d55023b..da23f86 100644
        if (!sends.length) return Promise.resolve();
        let cleanupTimer;
 diff --git a/lib/native-panels.js b/lib/native-panels.js
-index f164678..e91879b 100644
+index f164678..70e899c 100644
 --- a/lib/native-panels.js
 +++ b/lib/native-panels.js
 @@ -268,6 +268,8 @@
@@ -677,16 +677,15 @@ index f164678..e91879b 100644
          const thinkText=String(step?.thinking||'').trim();
          const calls=Array.isArray(step?.toolCalls)?step.toolCalls:[];
          const stepText=String(step?.text||'').trim();
-@@ -3156,6 +3180,8 @@
+@@ -3156,6 +3180,7 @@
        const [permPopoverOpen,setPermPopoverOpen]=R.useState(false);
        const [permissionOverrides,setPermissionOverrides]=R.useState(()=>new Map());
        const [sidebarOpen,setSidebarOpen]=R.useState(true);
 +      const [deleteModal,setDeleteModal]=R.useState(null);
-+      const [deletingSession,setDeletingSession]=R.useState(false);
        const [nowMs,setNowMs]=R.useState(()=>Date.now());
        const pageRef=R.useRef?R.useRef(null):R.useState(()=>({current:null}))[0];
        const feedRef=R.useRef?R.useRef(null):R.useState(()=>({current:null}))[0];
-@@ -3205,7 +3231,8 @@
+@@ -3205,7 +3230,8 @@
        const desiredPermIndex=Math.max(0,permOptions.findIndex(opt=>opt.value===desiredPermission));
        const activePermMeta=permOptions[Math.min(desiredPermIndex,allowedPermIndex)];
        const isSelectedRunning=activeIdSet.has(selectedId)&&isActiveRunningWorker(session);
@@ -696,7 +695,7 @@ index f164678..e91879b 100644
        const firstSessionId=String(allItems[0]?.sessionId||'');
        const renderDetailLoading=()=>h('div',{className:'pt-subws-live',role:'status','data-testid':'agy-subws-loading'},subLabel('正在加载对话记录…','Loading conversation…'));
  
-@@ -3263,7 +3290,12 @@
+@@ -3263,7 +3289,12 @@
                }else if(res?.code==='session-not-found'){
                  externalDetailCache.delete(reqId);
                }else return;
@@ -710,7 +709,7 @@ index f164678..e91879b 100644
              }catch{}
            })().finally(()=>pending.details.delete(reqId));
            pending.details.set(reqId,req);
-@@ -3319,13 +3351,35 @@
+@@ -3319,13 +3350,35 @@
        },[selectedId,scopedConvId]);
  
        R.useEffect(()=>{
@@ -749,7 +748,7 @@ index f164678..e91879b 100644
  
        R.useEffect(()=>{
          if(!isSelectedRunning)return;
-@@ -3480,11 +3534,40 @@
+@@ -3480,11 +3533,40 @@
          if(isDocked)env.selectAuxSubagent?.(next);
        };
  
@@ -791,7 +790,7 @@ index f164678..e91879b 100644
          setSending(true);
          setSendError('');
          setDraft('');
-@@ -3733,38 +3816,49 @@
+@@ -3733,38 +3815,49 @@
          const isFailed=!isRunning&&tc?.ok===false;
          const dataOk=isRunning?undefined:isFailed?'false':'true';
          const name=String(tc?.name||'tool');
@@ -858,7 +857,7 @@ index f164678..e91879b 100644
          if(NativeK0){
            return h('div',{key:`tc-${toolKey}`,className:'pt-subws-tool','data-ok':dataOk,'data-testid':`agy-subws-tool-${toolKey}`},
              h(NativeK0,{
-@@ -3786,39 +3880,8 @@
+@@ -3786,39 +3879,8 @@
  
        const renderThinkingNode=seg=>{
          const thinkKey=seg.key;
@@ -900,7 +899,7 @@ index f164678..e91879b 100644
        };
  
        const renderToolGroup=(seg,ti,turnStartedAt)=>{
-@@ -3834,13 +3897,9 @@
+@@ -3834,13 +3896,9 @@
              :renderToolCall(item.tc,ti,item.stepIndex,item.callIndex)));
          const buildTriggerContent=expanded=>h(R.Fragment,null,
            renderNativeShimmerText(groupLabel,Boolean(seg.isActive)&&!expanded),
@@ -915,7 +914,7 @@ index f164678..e91879b 100644
              h(NativeK0,{
                defaultExpanded:Boolean(seg.isActive),
                isActive:Boolean(seg.isActive),
-@@ -3879,6 +3938,53 @@
+@@ -3879,6 +3937,53 @@
          const isTurnTerminal=['completed','failed','timeout','aborted','stale'].includes(turn?.status);
          const isTurnRunning=isLastTurn&&!isTurnTerminal&&isSelectedRunning;
          const segments=buildSubagentTurnSegments(steps,ti,isTurnRunning,showFinal);
@@ -969,7 +968,7 @@ index f164678..e91879b 100644
          return h('div',{key:turn?.id||`turn-${ti}`,className:'pt-subws-turn','data-testid':`agy-subws-turn-${ti}`},
            rawPrompt&&h('div',{className:'pt-ext-user-bubble-row'},
              h('div',{className:'pt-ext-user-bubble-frame','data-testid':`agy-subws-prompt-frame-${ti}`},
-@@ -3892,11 +3998,8 @@
+@@ -3892,11 +3997,8 @@
                        onClick:()=>setExpandedPrompts(prev=>({...prev,[promptKey]:!prev[promptKey]}))
                      },promptOpen?text('收起','Collapse'):text('展开','Expand')))
                  :h('div',{className:'pt-ext-user-bubble-inner','data-testid':`agy-subws-prompt-${ti}`},rawPrompt))),
@@ -983,7 +982,7 @@ index f164678..e91879b 100644
            showFinal&&h(NativeSubagentMarkdown,{markdown:finalText,className:'pt-subws-md',testId:`agy-subws-final-${ti}`}),
            turn?.error&&h('div',{className:'pt-proxy-feedback','data-tone':'error',role:'alert','data-testid':`agy-subws-turn-error-${ti}`},String(turn.error)),
            renderChangedFilesCard(turn?.touchedFiles,String(ti)));
-@@ -4054,6 +4157,21 @@
+@@ -4054,6 +4156,21 @@
            h('div',{className:'pt-subws-head-left','data-testid':'agy-ext-subagent-title'},
              h('h1',{className:'pt-subws-title','data-testid':'agy-subws-title','data-pt-tip':roleTitle,'data-pt-tip-place':'bottom'},roleTitle)),
            h('div',{className:'pt-subws-head-right'},
@@ -1005,7 +1004,7 @@ index f164678..e91879b 100644
              h(Uy,{
                variant:'ghost',
                size:'sm',
-@@ -4130,8 +4248,8 @@
+@@ -4130,8 +4247,8 @@
                        sessionFiles.length>0&&renderChangedFilesCard(sessionFiles,'session'),
                        isLoadingDetail
                          ?renderDetailLoading()
@@ -1016,7 +1015,7 @@ index f164678..e91879b 100644
              h('div',{className:'pt-subws-composer-wrap pt-subws-composer-inner'},
                h('div',{className:'pt-subws-composer'},
                  clearState.error&&h('div',{className:'pt-proxy-feedback','data-tone':'error',role:'alert','data-testid':'agy-subws-clear-error'},clearState.error),
-@@ -4152,9 +4270,13 @@
+@@ -4152,9 +4269,13 @@
                    className:'pt-subws-input',
                    rows:1,
                    value:draft,
@@ -1033,7 +1032,7 @@ index f164678..e91879b 100644
                    'data-testid':'agy-ext-subagent-input',
                    onChange:e=>{
                      setDraft(e?.target?.value??'');
-@@ -4194,17 +4316,29 @@
+@@ -4194,17 +4315,29 @@
                        onClick:()=>{void handleCopyResume();}
                      },icon(copiedResume?'check':'terminal',15,{'aria-hidden':true})),
                      isSelectedRunning
@@ -1074,7 +1073,7 @@ index f164678..e91879b 100644
                        :h(Uy,{
                            variant:'primary',
                            size:'icon',
-@@ -4277,7 +4411,111 @@
+@@ -4277,7 +4410,93 @@
                  active:String(item?.sessionId||'')===selectedId,
                  testIdPrefix:'agy-subws-side-row',
                  onClick:selectSession
@@ -1088,7 +1087,7 @@ index f164678..e91879b 100644
 +            zIndex:99980,display:'flex',alignItems:'center',justifyContent:'center',
 +            background:'rgba(0,0,0,0.42)',padding:16,boxSizing:'border-box'
 +          },
-+          onMouseDown:e=>{if(e.target===e.currentTarget&&!deletingSession)setDeleteModal(null);}
++          onMouseDown:e=>{if(e.target===e.currentTarget)setDeleteModal(null);}
 +        },
 +          h('div',{
 +            style:{
@@ -1109,79 +1108,61 @@ index f164678..e91879b 100644
 +            h('div',{style:{display:'flex',justifyContent:'flex-end',flexWrap:'wrap',gap:8}},
 +              h('button',{
 +                type:'button',
-+                disabled:deletingSession,
 +                onClick:()=>setDeleteModal(null),
 +                style:{
 +                  padding:'6px 12px',borderRadius:8,border:'1px solid var(--border)',
-+                  background:'var(--secondary)',color:'var(--foreground)',fontSize:12.5,cursor:deletingSession?'default':'pointer'
++                  background:'var(--secondary)',color:'var(--foreground)',fontSize:12.5,cursor:'pointer'
 +                }
 +              },text('取消','Cancel')),
 +              deleteModal.hasCompanion&&h('button',{
 +                type:'button',
-+                disabled:deletingSession,
 +                'data-testid':'agy-ext-subagent-delete-local',
-+                onClick:async()=>{
-+                  if(deletingSession)return;
-+                  setDeletingSession(true);
++                onClick:()=>{
 +                  const sid=deleteModal.sessionId;
-+                  try{
-+                    const res=await env.deleteExternalWorker(sid,{cascade:false}).catch(()=>({ok:false}));
-+                    if(res?.ok!==false){
-+                      for(const slot of externalStatusByScope.values()){
-+                        if(!slot?.data)continue;
-+                        slot.appliedSeq=++slot.reqSeq;
-+                        const nextActive=(Array.isArray(slot.data.active)?slot.data.active:[]).filter(w=>String(w?.sessionId||'')!==sid);
-+                        const nextRecent=(Array.isArray(slot.data.recent)?slot.data.recent:[]).filter(w=>String(w?.sessionId||'')!==sid);
-+                        slot.data={...slot.data,active:nextActive,recent:nextRecent,totalRecentCount:Math.max(0,(Number(slot.data.totalRecentCount)||nextRecent.length)-1)};
-+                      }
-+                      emitExternalStatus();
-+                      const remaining=allItems.filter(it=>String(it?.sessionId||'')!==sid);
-+                      if(remaining.length>0)selectSession(String(remaining[0].sessionId));
-+                      else selectSession('');
-+                    }
-+                  }finally{
-+                    setDeletingSession(false);
-+                    setDeleteModal(null);
++                  setDeleteModal(null);
++                  if(!sid)return;
++                  for(const slot of externalStatusByScope.values()){
++                    if(!slot?.data)continue;
++                    slot.appliedSeq=++slot.reqSeq;
++                    const nextActive=(Array.isArray(slot.data.active)?slot.data.active:[]).filter(w=>String(w?.sessionId||'')!==sid);
++                    const nextRecent=(Array.isArray(slot.data.recent)?slot.data.recent:[]).filter(w=>String(w?.sessionId||'')!==sid);
++                    slot.data={...slot.data,active:nextActive,recent:nextRecent,totalRecentCount:Math.max(0,(Number(slot.data.totalRecentCount)||nextRecent.length)-1)};
 +                  }
++                  emitExternalStatus();
++                  const remaining=allItems.filter(it=>String(it?.sessionId||'')!==sid);
++                  if(remaining.length>0)selectSession(String(remaining[0].sessionId));
++                  else changeSession('');
++                  void env.deleteExternalWorker(sid,{cascade:false}).catch(()=>{});
 +                },
 +                style:{
 +                  padding:'6px 12px',borderRadius:8,border:'1px solid var(--border)',
-+                  background:'transparent',color:'var(--foreground)',fontSize:12.5,fontWeight:500,
-+                  opacity:deletingSession?0.55:1,cursor:deletingSession?'default':'pointer'
++                  background:'transparent',color:'var(--foreground)',fontSize:12.5,fontWeight:500,cursor:'pointer'
 +                }
 +              },text('仅删除记录','Local only')),
 +              h('button',{
 +                type:'button',
-+                disabled:deletingSession,
 +                'data-testid':'agy-ext-subagent-delete-confirm',
-+                onClick:async()=>{
-+                  if(deletingSession)return;
-+                  setDeletingSession(true);
++                onClick:()=>{
 +                  const sid=deleteModal.sessionId;
-+                  try{
-+                    const res=await env.deleteExternalWorker(sid,{cascade:true}).catch(()=>({ok:false}));
-+                    if(res?.ok!==false){
-+                      for(const slot of externalStatusByScope.values()){
-+                        if(!slot?.data)continue;
-+                        slot.appliedSeq=++slot.reqSeq;
-+                        const nextActive=(Array.isArray(slot.data.active)?slot.data.active:[]).filter(w=>String(w?.sessionId||'')!==sid);
-+                        const nextRecent=(Array.isArray(slot.data.recent)?slot.data.recent:[]).filter(w=>String(w?.sessionId||'')!==sid);
-+                        slot.data={...slot.data,active:nextActive,recent:nextRecent,totalRecentCount:Math.max(0,(Number(slot.data.totalRecentCount)||nextRecent.length)-1)};
-+                      }
-+                      emitExternalStatus();
-+                      const remaining=allItems.filter(it=>String(it?.sessionId||'')!==sid);
-+                      if(remaining.length>0)selectSession(String(remaining[0].sessionId));
-+                      else selectSession('');
-+                    }
-+                  }finally{
-+                    setDeletingSession(false);
-+                    setDeleteModal(null);
++                  setDeleteModal(null);
++                  if(!sid)return;
++                  for(const slot of externalStatusByScope.values()){
++                    if(!slot?.data)continue;
++                    slot.appliedSeq=++slot.reqSeq;
++                    const nextActive=(Array.isArray(slot.data.active)?slot.data.active:[]).filter(w=>String(w?.sessionId||'')!==sid);
++                    const nextRecent=(Array.isArray(slot.data.recent)?slot.data.recent:[]).filter(w=>String(w?.sessionId||'')!==sid);
++                    slot.data={...slot.data,active:nextActive,recent:nextRecent,totalRecentCount:Math.max(0,(Number(slot.data.totalRecentCount)||nextRecent.length)-1)};
 +                  }
++                  emitExternalStatus();
++                  const remaining=allItems.filter(it=>String(it?.sessionId||'')!==sid);
++                  if(remaining.length>0)selectSession(String(remaining[0].sessionId));
++                  else changeSession('');
++                  void env.deleteExternalWorker(sid,{cascade:true}).catch(()=>{});
 +                },
 +                style:{
 +                  padding:'6px 12px',borderRadius:8,border:'none',
 +                  background:'var(--destructive, var(--error, #ef4444))',color:'#fff',
-+                  fontSize:12.5,fontWeight:500,opacity:deletingSession?0.55:1,cursor:deletingSession?'default':'pointer'
++                  fontSize:12.5,fontWeight:500,cursor:'pointer'
 +                }
 +              },deleteModal.hasCompanion?text('同步删除 Codex 对话','Also delete Codex thread'):text('删除','Delete')))))));
      }
