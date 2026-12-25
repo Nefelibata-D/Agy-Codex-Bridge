@@ -258,6 +258,11 @@ export class UpdateManager {
         const nextVer = getPackageMeta().version || this.state.latestVersion || this.state.currentVersion;
         this.#set({ status: 'updated', currentVersion: nextVer, progress: 100 });
         if (typeof onReloadUi === 'function') await onReloadUi();
+        setTimeout(() => {
+          if (this.state.status === 'updated') {
+            this.#set({ status: 'idle', progress: 0 });
+          }
+        }, 2500);
         return this.getState();
       }
 
@@ -291,6 +296,11 @@ export class UpdateManager {
       });
       child.unref();
       if (typeof onReloadUi === 'function') await onReloadUi();
+      setTimeout(() => {
+        if (this.state.status === 'updated') {
+          this.#set({ status: 'idle', progress: 0 });
+        }
+      }, 2500);
       return this.getState();
     } catch (err) {
       this.#set({ status: 'error', error: err.message || String(err), progress: 0 });

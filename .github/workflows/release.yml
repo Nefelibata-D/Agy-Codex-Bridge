@@ -72,19 +72,24 @@ jobs:
       - name: Generate release notes
         run: |
           TAG="${GITHUB_REF_NAME:-v1.0.0}"
-          PREV_TAG=$(git tag --sort=-v:refname | grep -v "^${TAG}$" | head -n 1 || true)
-          if [ -n "$PREV_TAG" ]; then
-            COMMITS=$(git log "${PREV_TAG}..${TAG}" --no-merges --pretty=format:"- %s (%h)" || true)
+          TAG_NOTES=$(git tag -l --format='%(contents)' "${TAG}" | sed '/^[[:space:]]*$/d' || true)
+          if [ -n "$TAG_NOTES" ] && [ "$TAG_NOTES" != "Release ${TAG}" ]; then
+            git tag -l --format='%(contents)' "${TAG}" > release-notes.md
           else
-            COMMITS=$(git log -n 10 --no-merges --pretty=format:"- %s (%h)" || true)
-          fi
-          {
-            if [ -n "$COMMITS" ]; then
-              echo "$COMMITS"
+            PREV_TAG=$(git tag --sort=-v:refname | grep -v "^${TAG}$" | head -n 1 || true)
+            if [ -n "$PREV_TAG" ]; then
+              COMMITS=$(git log "${PREV_TAG}..${TAG}" --no-merges --pretty=format:"- %s (%h)" || true)
             else
-              echo "- Release ${TAG}"
+              COMMITS=$(git log -n 10 --no-merges --pretty=format:"- %s (%h)" || true)
             fi
-          } > release-notes.md
+            {
+              if [ -n "$COMMITS" ]; then
+                echo "$COMMITS"
+              else
+                echo "- Release ${TAG}"
+              fi
+            } > release-notes.md
+          fi
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
