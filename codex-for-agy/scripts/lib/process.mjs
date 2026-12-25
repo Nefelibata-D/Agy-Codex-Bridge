@@ -34,10 +34,18 @@ export function resolveCodexBinary() {
     } catch {
       // ignore and fall through
     }
-    // 2. Fallback to global npm native vendor codex.exe if present
+    // 2. Fallback to global npm native vendor codex.exe if present (scan PATH directly to avoid where.exe GBK mojibake)
     try {
-      const whereRes = spawnSync("where.exe", ["codex.cmd"], { encoding: "utf8", windowsHide: true, timeout: 1500 });
-      const cmdPath = (whereRes.stdout || "").trim().split(/\r?\n/)[0]?.trim();
+      const pathEnv = process.env.PATH || process.env.Path || "";
+      const dirs = pathEnv.split(";").map((s) => s.trim().replace(/^"|"$/g, "")).filter(Boolean);
+      let cmdPath = "";
+      for (const dir of dirs) {
+        const candidate = path.join(dir, "codex.cmd");
+        if (fs.existsSync(candidate)) {
+          cmdPath = candidate;
+          break;
+        }
+      }
       if (cmdPath) {
         const vendorExe = path.join(
           path.dirname(cmdPath),

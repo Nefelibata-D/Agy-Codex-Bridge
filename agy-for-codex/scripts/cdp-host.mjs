@@ -5,11 +5,33 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AgyAcpManager } from './agy-acp.mjs';
+import { getBrokerLogFile } from './paths.mjs';
 import { UpdateManager } from './updater.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CDP_PORT = Number(process.env.CODEX_CDP_PORT || 9229);
 const BROKER_PORT = Number(process.env.AGY_CODEX_BROKER_PORT || 18929);
+const BROKER_LOG_FILE = getBrokerLogFile();
+const MAX_BROKER_LOG_BYTES = 2 * 1024 * 1024;
+
+function appendBrokerLog(level, args) {
+  try {
+    fs.mkdirSync(path.dirname(BROKER_LOG_FILE), { recursive: true });
+    if (fs.existsSync(BROKER_LOG_FILE) && fs.statSync(BROKER_LOG_FILE).size > MAX_BROKER_LOG_BYTES) {
+      const tail = fs.readFileSync(BROKER_LOG_FILE, 'utf8').slice(-256 * 1024);
+      fs.writeFileSync(BROKER_LOG_FILE, tail, 'utf8');
+    }
+    const line = `${new Date().toISOString()} [${level}] ${args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ')}\n`;
+    fs.appendFileSync(BROKER_LOG_FILE, line, 'utf8');
+  } catch {}
+}
+
+const origLog = console.log.bind(console);
+const origWarn = console.warn.bind(console);
+const origErr = console.error.bind(console);
+console.log = (...args) => { appendBrokerLog('INFO', args); origLog(...args); };
+console.warn = (...args) => { appendBrokerLog('WARN', args); origWarn(...args); };
+console.error = (...args) => { appendBrokerLog('ERROR', args); origErr(...args); };
 
 process.on('uncaughtException', (err) => {
   console.error('[cdp-host] Uncaught exception:', err?.stack || err?.message || err);
@@ -24,6 +46,8 @@ const manager = new AgyAcpManager({
   defaultCwd: process.env.AGY_DEFAULT_CWD || process.cwd(),
   autoApprove: process.env.AGY_AUTO_APPROVE !== 'false'
 });
+manager.on('stderr', (text) => console.warn('[agy-acp stderr]', text));
+manager.on('exit', ({ code, signal }) => console.warn(`[agy-acp exit] code=${code} signal=${signal}`));
 
 const updater = new UpdateManager(() => scheduleBroadcast());
 setTimeout(() => {

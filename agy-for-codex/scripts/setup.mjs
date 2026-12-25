@@ -8,6 +8,7 @@ import {
   PKG_ROOT,
   findCodexDesktopExecutable,
   getAgyCliDir,
+  getBrokerLogFile,
   getCodexConfigPath,
   getStateDir,
   probeAgyCli
@@ -307,6 +308,7 @@ export async function runDoctor() {
     ['Codex Desktop', codex ? codex.appBundle || codex.path : 'NOT FOUND (set CODEX_DESKTOP_EXE)'],
     ['Codex config.toml', configExists ? `OK (${configPath})` : `NOT CONFIGURED (${configPath})`],
     ['State dir', getStateDir()],
+    ['Broker log', getBrokerLogFile()],
     [`Codex CDP (:${cdpPort})`, cdpOk ? 'CONNECTED' : 'NOT LISTENING'],
     [`Broker (:${brokerPort})`, brokerHealth ? `RUNNING (cdpConnected=${brokerHealth.cdpConnected}, tasks=${brokerHealth.taskCount})` : 'STOPPED']
   ];

@@ -40,3 +40,15 @@ You have access to the local `agy_for_codex` MCP server, which bridges directly 
 6. **Disconnect & timeout recovery**:
    - `agy_for_codex` runs on a persistent local broker (`127.0.0.1:18929`). If an MCP call times out (`status: "running"`) or disconnects, Gemini keeps running in the background.
    - Call `agy_list` to find the `taskId`, then call `agy_status({ taskId, wait: true })` (or `includeTimeline: true` for live progress) to resume without restarting the task.
+
+## Troubleshooting & Logs
+
+When `agy_run` fails (e.g. `fetch failed`, `ENOENT`, or broker unreachable), inspect logs directly instead of guessing:
+
+1. **Run diagnostics first**: `agy-for-codex doctor` — verifies `agy` CLI path/version, `~/.gemini/antigravity-cli`, `config.toml`, CDP (`:9229`), broker (`:18929`), and prints the exact log file path.
+2. **In-session ACP protocol logs**: call MCP tool `agy_logs({ taskId })` (or `agy_logs({})` for global logs).
+3. **Persistent broker log file (`broker.log`)** — records `cdp-host` startup, uncaught errors, and `agy acp` `stderr` / exit codes:
+   - Windows: `%LOCALAPPDATA%\agy-for-codex\broker.log`
+   - macOS: `~/Library/Application Support/agy-for-codex/broker.log`
+   - Linux: `~/.local/state/agy-for-codex/broker.log`
+4. **Persisted task state**: `tasks.json` in the same state directory as `broker.log`.

@@ -71,3 +71,14 @@ node "${PLUGIN_ROOT}/scripts/codex-bridge.mjs" <command> [options] [args...]
 - Subdirectories inside a registered Codex project are automatically aligned to that project's canonical root path; unregistered directories run cleanly against the workspace root (set `CODEX_BRIDGE_STRICT_PROJECT=1` to enforce strict project-only blocking).
 - Read-only runs may execute concurrently; concurrent `--write` CLI runs trigger `PreToolUse` (`hooks.json`) confirmation.
 - After `review` / `adversarial-review`, present findings ordered by severity with file paths and line numbers, then wait for the user to confirm before applying fixes.
+
+## 4. Troubleshooting & Logs
+
+When a Codex worker fails, hangs, or fails to appear, inspect these locations directly instead of guessing:
+
+1. **Verify Codex binary & auth**: `node "${PLUGIN_ROOT}/scripts/codex-bridge.mjs" setup` (or `codex-for-agy setup`).
+2. **Per-job execution logs**: `<workspace>/.codex-bridge/jobs/<jobId>.log` and `<workspace>/.codex-bridge/jobs/<jobId>.json` (also check `app-server-broker.json` in `<workspace>/.codex-bridge/`).
+3. **Powertools external worker state & session records**:
+   - `~/.gemini/antigravity/plugin_data/agy-powertools/external-workers/sessions/<sessionId>.json`
+   - `~/.gemini/antigravity/plugin_data/agy-powertools/settings.json` (confirm `externalSubagents: true` and `trustedCompanionAdapters` includes `agy-powertools-mods-codex-appserver`)
+4. **Powertools MCP registration**: confirm `~/.gemini/config/plugins/agy-powertools/mcp_config.json` exists (if missing, re-run `codex-for-agy install` and restart Antigravity).

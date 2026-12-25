@@ -37,6 +37,10 @@ export function getStateFile() {
   return target;
 }
 
+export function getBrokerLogFile() {
+  return path.join(getStateDir(), 'broker.log');
+}
+
 export function getCodexConfigPath() {
   const codexHome = process.env.CODEX_HOME
     ? path.resolve(process.env.CODEX_HOME)
@@ -52,9 +56,28 @@ export function getAgyCliDir() {
 }
 
 export function whichBinary(name) {
+  if (process.platform === 'win32') {
+    const pathEnv = process.env.PATH || process.env.Path || '';
+    const dirs = pathEnv.split(';').map((s) => s.trim().replace(/^"|"$/g, '')).filter(Boolean);
+    const hasExt = /\.[A-Za-z0-9]+$/.test(name);
+    const exts = hasExt
+      ? ['']
+      : (process.env.PATHEXT || '.EXE;.CMD;.BAT;.COM')
+          .split(';')
+          .map((e) => e.trim())
+          .filter(Boolean);
+    for (const dir of dirs) {
+      for (const ext of exts) {
+        const candidate = path.join(dir, hasExt ? name : `${name}${ext}`);
+        try {
+          if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate;
+        } catch {}
+      }
+    }
+    return null;
+  }
   try {
-    const cmd = process.platform === 'win32' ? 'where.exe' : 'which';
-    const out = execFileSync(cmd, [name], {
+    const out = execFileSync('which', [name], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore']
     }).trim();
