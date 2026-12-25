@@ -748,11 +748,6 @@ function InfoPopover({
             className="agy-info-row agy-info-row-btn"
             disabled={isBusy}
             onClick={async () => {
-              if (isAvailable) {
-                onApply();
-                setOpen(false);
-                return;
-              }
               setManualChecked(false);
               await onCheck();
               setManualChecked(true);
@@ -760,7 +755,7 @@ function InfoPopover({
           >
             <span className="agy-info-row-left">
               <span style={{ display: 'inline-flex', color: 'var(--muted-foreground)' }}>{Ico.refresh}</span>
-              <span>{isAvailable ? dict.updateNow : dict.checkUpdates}</span>
+              <span>{dict.checkUpdates}</span>
             </span>
             {isChecking ? (
               <span className="agy-info-hint">{dict.checkingUpdates}</span>
@@ -770,6 +765,23 @@ function InfoPopover({
               <span className="agy-info-hint">{dict.upToDate}</span>
             ) : null}
           </button>
+
+          {isAvailable && (
+            <button
+              type="button"
+              className="agy-info-row agy-info-row-btn"
+              disabled={isBusy}
+              onClick={() => {
+                onApply();
+                setOpen(false);
+              }}
+            >
+              <span className="agy-info-row-left">
+                <span className="agy-info-hint-accent">{dict.updateNow}</span>
+              </span>
+              <span className="agy-info-hint-accent">v{state?.latestVersion}</span>
+            </button>
+          )}
 
           {state?.error && <div className="agy-info-err">{state.error}</div>}
 

@@ -75,6 +75,18 @@ function writeCache(data) {
   } catch {}
 }
 
+function runNpm(args, opts = {}) {
+  if (process.platform === 'win32') {
+    const comspec = process.env.ComSpec || 'cmd.exe';
+    return execFileSync(comspec, ['/d', '/s', '/c', 'npm', ...args], {
+      windowsHide: true,
+      stdio: 'pipe',
+      ...opts
+    });
+  }
+  return execFileSync('npm', args, { stdio: 'pipe', ...opts });
+}
+
 export class UpdateManager {
   constructor(onChange = () => {}) {
     this.onChange = onChange;
@@ -242,11 +254,9 @@ export class UpdateManager {
         this.#set({ status: 'downloading', progress: 35, error: null });
         execFileSync('git', ['-C', gitRoot, 'pull', '--rebase'], { stdio: 'pipe' });
         this.#set({ status: 'installing', progress: 75 });
-        execFileSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', 'build:ui'], {
-          cwd: PKG_ROOT,
-          stdio: 'pipe'
-        });
-        this.#set({ status: 'updated', progress: 100 });
+        runNpm(['run', 'build:ui'], { cwd: PKG_ROOT });
+        const nextVer = getPackageMeta().version || this.state.latestVersion || this.state.currentVersion;
+        this.#set({ status: 'updated', currentVersion: nextVer, progress: 100 });
         if (typeof onReloadUi === 'function') await onReloadUi();
         return this.getState();
       }
@@ -266,13 +276,13 @@ export class UpdateManager {
       fs.writeFileSync(tmpTgz, buf);
 
       this.#set({ status: 'installing', progress: 75 });
-      const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-      execFileSync(npmBin, ['install', '-g', tmpTgz], { stdio: 'pipe' });
+      runNpm(['install', '-g', tmpTgz]);
       try {
         fs.unlinkSync(tmpTgz);
       } catch {}
 
-      this.#set({ status: 'updated', progress: 100 });
+      const nextVer = this.state.latestVersion || getPackageMeta().version || this.state.currentVersion;
+      this.#set({ status: 'updated', currentVersion: nextVer, progress: 100 });
       // Refresh setup & reload
       const child = spawn(process.execPath, [path.join(PKG_ROOT, 'bin', 'agy-for-codex.mjs'), 'setup'], {
         detached: true,
