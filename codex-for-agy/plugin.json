@@ -1,6 +1,6 @@
 {
   "name": "agy-powertools-mods-codex-appserver",
   "displayName": "Codex App-Server",
-  "version": "0.3.0",
+  "version": "1.0.3",
   "description": "Powertools companion subagent adapter + Antigravity dashboard for local OpenAI Codex via codex app-server (JSON-RPC 2.0): zero-wrapper native subagent UI, project root alignment, mid-flight turn/steer, cascade delete, and transcript transfer."
 }
