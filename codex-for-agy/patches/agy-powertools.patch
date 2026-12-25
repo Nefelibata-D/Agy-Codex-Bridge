@@ -158,7 +158,7 @@ index 1e9232d..2202ba3 100644
        permissions: Array.isArray(adapter.capabilities?.permissions) ? [...adapter.capabilities.permissions] : ['read-only']
      }
 diff --git a/lib/external-agent.mjs b/lib/external-agent.mjs
-index c1742df..e78fd03 100644
+index c1742df..c87c667 100644
 --- a/lib/external-agent.mjs
 +++ b/lib/external-agent.mjs
 @@ -1,6 +1,7 @@
@@ -326,29 +326,33 @@ index c1742df..e78fd03 100644
      let raw = readSessionRecord(dataDir, cleanId);
      if (!raw) {
        return { ok: false, code: 'session-not-found', error: `Worker session not found: ${cleanId}` };
-@@ -6536,6 +6612,21 @@ export function createExternalAgentService({
+@@ -6536,6 +6612,25 @@ export function createExternalAgentService({
      };
    }
  
 +  function cascadeDeleteCompanionThread(record) {
 +    if (record?.backend !== 'companion' || !record?.adapterId || !record?.adapterSessionId) return;
 +    try {
-+      const settings = readSettings();
++      const settings = readExternalSubagentSettings(dataDir);
 +      const adapter = resolveTrustedCompanionAdapter(record.adapterId, settings);
 +      if (adapter?.capabilities?.delete) {
 +        void deleteCompanionSession(adapter, {
 +          sessionId: record.adapterSessionId,
 +          cwd: record.cwd || process.cwd(),
 +          env
-+        }).catch(() => {});
++        }).catch((err) => {
++          console.error('[agy-powertools] cascadeDeleteCompanionThread failed:', err?.message || err);
++        });
 +      }
-+    } catch {}
++    } catch (err) {
++      console.error('[agy-powertools] cascadeDeleteCompanionThread error:', err?.message || err);
++    }
 +  }
 +
    function clearRecentWorkers({ conversationId = '', unattributedOnly = false } = {}) {
      const snap = readReconciledLiveStatusSnapshot({ includeAllRecent: true });
      const onlyUnattributed = Boolean(unattributedOnly);
-@@ -6557,11 +6648,15 @@ export function createExternalAgentService({
+@@ -6557,11 +6652,15 @@ export function createExternalAgentService({
            if (!name.endsWith('.json')) continue;
            const sid = name.slice(0, -5);
            if (activeIds.has(sid)) continue;
@@ -365,7 +369,7 @@ index c1742df..e78fd03 100644
            } catch {}
          }
        } catch {}
-@@ -6578,7 +6673,7 @@ export function createExternalAgentService({
+@@ -6578,7 +6677,7 @@ export function createExternalAgentService({
      };
    }
  
@@ -374,7 +378,7 @@ index c1742df..e78fd03 100644
      const cleanId = typeof sessionId === 'string' ? sessionId.trim() : '';
      if (!isValidSessionId(cleanId)) {
        return { ok: false, code: 'invalid-session-id', error: 'Invalid sessionId format' };
-@@ -6600,13 +6695,22 @@ export function createExternalAgentService({
+@@ -6600,13 +6699,22 @@ export function createExternalAgentService({
  
      let removedFile = false;
      const fp = sessionFilePath(dataDir, cleanId);
@@ -397,7 +401,7 @@ index c1742df..e78fd03 100644
  
      return {
        ok: true,
-@@ -6617,6 +6721,50 @@ export function createExternalAgentService({
+@@ -6617,6 +6725,50 @@ export function createExternalAgentService({
      };
    }
  
@@ -448,7 +452,7 @@ index c1742df..e78fd03 100644
    function abortWorker({ sessionId } = {}) {
      const cleanId = typeof sessionId === 'string' ? sessionId.trim() : '';
      if (!isValidSessionId(cleanId)) {
-@@ -6710,6 +6858,7 @@ export function createExternalAgentService({
+@@ -6710,6 +6862,7 @@ export function createExternalAgentService({
      getSessionDetail,
      clearRecentWorkers,
      deleteSession,
@@ -561,7 +565,7 @@ index d55023b..da23f86 100644
        if (!sends.length) return Promise.resolve();
        let cleanupTimer;
 diff --git a/lib/native-panels.js b/lib/native-panels.js
-index f164678..7162c29 100644
+index f164678..e91879b 100644
 --- a/lib/native-panels.js
 +++ b/lib/native-panels.js
 @@ -268,6 +268,8 @@
@@ -1070,7 +1074,7 @@ index f164678..7162c29 100644
                        :h(Uy,{
                            variant:'primary',
                            size:'icon',
-@@ -4277,7 +4411,97 @@
+@@ -4277,7 +4411,111 @@
                  active:String(item?.sessionId||'')===selectedId,
                  testIdPrefix:'agy-subws-side-row',
                  onClick:selectSession
@@ -1123,10 +1127,17 @@ index f164678..7162c29 100644
 +                  try{
 +                    const res=await env.deleteExternalWorker(sid,{cascade:false}).catch(()=>({ok:false}));
 +                    if(res?.ok!==false){
++                      for(const slot of externalStatusByScope.values()){
++                        if(!slot?.data)continue;
++                        slot.appliedSeq=++slot.reqSeq;
++                        const nextActive=(Array.isArray(slot.data.active)?slot.data.active:[]).filter(w=>String(w?.sessionId||'')!==sid);
++                        const nextRecent=(Array.isArray(slot.data.recent)?slot.data.recent:[]).filter(w=>String(w?.sessionId||'')!==sid);
++                        slot.data={...slot.data,active:nextActive,recent:nextRecent,totalRecentCount:Math.max(0,(Number(slot.data.totalRecentCount)||nextRecent.length)-1)};
++                      }
++                      emitExternalStatus();
 +                      const remaining=allItems.filter(it=>String(it?.sessionId||'')!==sid);
 +                      if(remaining.length>0)selectSession(String(remaining[0].sessionId));
 +                      else selectSession('');
-+                      if(typeof env.refreshExternalWorkers==='function')void env.refreshExternalWorkers(scopedConvId);
 +                    }
 +                  }finally{
 +                    setDeletingSession(false);
@@ -1150,10 +1161,17 @@ index f164678..7162c29 100644
 +                  try{
 +                    const res=await env.deleteExternalWorker(sid,{cascade:true}).catch(()=>({ok:false}));
 +                    if(res?.ok!==false){
++                      for(const slot of externalStatusByScope.values()){
++                        if(!slot?.data)continue;
++                        slot.appliedSeq=++slot.reqSeq;
++                        const nextActive=(Array.isArray(slot.data.active)?slot.data.active:[]).filter(w=>String(w?.sessionId||'')!==sid);
++                        const nextRecent=(Array.isArray(slot.data.recent)?slot.data.recent:[]).filter(w=>String(w?.sessionId||'')!==sid);
++                        slot.data={...slot.data,active:nextActive,recent:nextRecent,totalRecentCount:Math.max(0,(Number(slot.data.totalRecentCount)||nextRecent.length)-1)};
++                      }
++                      emitExternalStatus();
 +                      const remaining=allItems.filter(it=>String(it?.sessionId||'')!==sid);
 +                      if(remaining.length>0)selectSession(String(remaining[0].sessionId));
 +                      else selectSession('');
-+                      if(typeof env.refreshExternalWorkers==='function')void env.refreshExternalWorkers(scopedConvId);
 +                    }
 +                  }finally{
 +                    setDeletingSession(false);
@@ -1170,7 +1188,7 @@ index f164678..7162c29 100644
      function AuxSubagentTab({sessionId=''}){
        useData();
 diff --git a/lib/native-ui.js b/lib/native-ui.js
-index 25abcd7..bcb0751 100644
+index 25abcd7..324b830 100644
 --- a/lib/native-ui.js
 +++ b/lib/native-ui.js
 @@ -5725,7 +5725,22 @@
@@ -1196,7 +1214,7 @@ index 25abcd7..bcb0751 100644
        abortExternalWorker: sessionId => {
          const id = sessionId && typeof sessionId === 'object' ? String(sessionId.sessionId ?? '').trim() : String(sessionId ?? '').trim();
          return request('external.workers.abort', { sessionId: id }, 10000);
-@@ -5781,9 +5796,36 @@
+@@ -5781,9 +5796,35 @@
            return res;
          });
        },
@@ -1229,7 +1247,6 @@ index 25abcd7..bcb0751 100644
 +                recentWorkers: nextRecent
 +              };
 +            }
-+            notify();
 +          }
 +          return res;
 +        });

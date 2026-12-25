@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 import { connectAppServer } from "./app-server.mjs";
@@ -507,7 +508,22 @@ export async function deleteThread(options) {
   const { cwd, workspaceRoot, threadId } = options;
   const client = await connectAppServer(cwd, workspaceRoot);
   try {
-    return await client.request("thread/delete", { threadId });
+    await client.request("thread/unsubscribe", { threadId }).catch(() => {});
+    try {
+      return await client.request("thread/delete", { threadId });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/already has an active writer/i.test(msg)) {
+        const codexHome = process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
+        const lockPath = path.join(codexHome, "thread-writer-locks", `${threadId}.lock`);
+        try {
+          if (fs.existsSync(lockPath)) fs.unlinkSync(lockPath);
+        } catch {}
+        await client.request("thread/unsubscribe", { threadId }).catch(() => {});
+        return await client.request("thread/delete", { threadId });
+      }
+      throw err;
+    }
   } finally {
     await client.close().catch(() => {});
   }
