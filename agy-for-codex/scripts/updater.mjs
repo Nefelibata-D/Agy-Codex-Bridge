@@ -35,6 +35,30 @@ function getCacheFile() {
   return path.join(getStateDir(), 'update-check.json');
 }
 
+function getSettingsFile() {
+  return path.join(getStateDir(), 'settings.json');
+}
+
+function readSettings() {
+  try {
+    return JSON.parse(fs.readFileSync(getSettingsFile(), 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+function writeSettings(patch) {
+  try {
+    const file = getSettingsFile();
+    const next = { ...readSettings(), ...patch };
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(next, null, 2), 'utf8');
+    return next;
+  } catch {
+    return patch;
+  }
+}
+
 function readCache() {
   try {
     return JSON.parse(fs.readFileSync(getCacheFile(), 'utf8'));
@@ -55,10 +79,14 @@ export class UpdateManager {
   constructor(onChange = () => {}) {
     this.onChange = onChange;
     const meta = getPackageMeta();
+    const repo = getRepoSlug();
+    const settings = readSettings();
     this.state = {
       currentVersion: meta.version || '1.0.0',
       latestVersion: null,
       status: 'idle', // idle | checking | available | downloading | installing | updated | error
+      repoUrl: repo ? `https://github.com/${repo}` : '',
+      autoCheck: settings.autoCheck !== false,
       releaseUrl: '',
       downloadUrl: '',
       notes: '',
@@ -72,6 +100,13 @@ export class UpdateManager {
 
   getState() {
     return { ...this.state };
+  }
+
+  setAutoCheck(enabled) {
+    const autoCheck = Boolean(enabled);
+    writeSettings({ autoCheck });
+    this.#set({ autoCheck });
+    return this.getState();
   }
 
   #set(patch) {
@@ -89,6 +124,9 @@ export class UpdateManager {
   }
 
   async check({ force = false } = {}) {
+    if (!force && !this.state.autoCheck) {
+      return this.getState();
+    }
     const repo = getRepoSlug();
     if (!repo) {
       return this.getState();

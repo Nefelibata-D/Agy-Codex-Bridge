@@ -267,8 +267,11 @@ async function handleEmbedAction(raw) {
     if (method === 'POST' && p === '/update/check') {
       return reply(true, await updater.check({ force: true }));
     }
+    if (method === 'POST' && p === '/update/config') {
+      return reply(true, updater.setAutoCheck(body?.autoCheck !== false));
+    }
     if (method === 'POST' && p === '/update/apply') {
-      return reply(true, await updater.applyUpdate({ onReloadUi: () => injectClientUi() }));
+      return reply(true, await updater.applyUpdate({ onReloadUi: () => injectEmbedShell() }));
     }
     if (method === 'POST' && p === '/update/dismiss') {
       return reply(true, updater.dismiss());
@@ -533,8 +536,12 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && p === '/update/check') {
       return sendJson(res, 200, await updater.check({ force: true }));
     }
+    if (req.method === 'POST' && p === '/update/config') {
+      const body = await readJsonBody(req);
+      return sendJson(res, 200, updater.setAutoCheck(body?.autoCheck !== false));
+    }
     if (req.method === 'POST' && p === '/update/apply') {
-      return sendJson(res, 200, await updater.applyUpdate({ onReloadUi: () => injectClientUi() }));
+      return sendJson(res, 200, await updater.applyUpdate({ onReloadUi: () => injectEmbedShell() }));
     }
     if (req.method === 'POST' && p === '/update/dismiss') {
       return sendJson(res, 200, updater.dismiss());

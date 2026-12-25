@@ -377,6 +377,7 @@ export class AgyAcpManager extends EventEmitter {
         output: '',
         blocks: [],
         tools: [],
+        touchedFiles: [],
         permissions: [],
         usage: null,
         parentConversationId: task.parentConversationId || null,
@@ -457,11 +458,13 @@ export class AgyAcpManager extends EventEmitter {
               .join('\n')
               .slice(0, 800)
           : '';
+      const extractedChanges = extractFileChangesFromToolUpdate(u);
       if (entry) {
         entry.status = status;
         if (u.title) entry.title = u.title;
         if (rawInput) entry.input = rawInput;
         if (rawOutput) entry.output = rawOutput;
+        if (extractedChanges.length) entry.fileChanges = extractedChanges;
         entry.updatedAt = Date.now();
       } else {
         entry = {
@@ -471,11 +474,15 @@ export class AgyAcpManager extends EventEmitter {
           status,
           input: rawInput,
           output: rawOutput,
+          ...(extractedChanges.length ? { fileChanges: extractedChanges } : {}),
           startedAt: Date.now(),
           updatedAt: Date.now()
         };
         turn.tools.push(entry);
         turn.blocks.push({ id: `blk-tool-${toolId}`, type: 'tool', toolId });
+      }
+      if (extractedChanges.length) {
+        turn.touchedFiles = mergeTurnTouchedFiles(turn.tools);
       }
       task.lastSummary = `${entry.title} (${entry.status})`;
       this.#pushTaskLog(task, 'tool', `${entry.title} [${entry.status}]`);
@@ -1210,4 +1217,224 @@ function truncateJson(val, maxLen) {
   } catch {
     return '';
   }
+}
+
+function normalizeTouchedPath(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  let s = raw.trim();
+  if (!s) return '';
+  if (/^file:\/\//i.test(s)) {
+    try {
+      s = decodeURIComponent(s.replace(/^file:\/\/\/?/i, ''));
+    } catch {
+      s = s.replace(/^file:\/\/\/?/i, '');
+    }
+  }
+  s = s.replace(/^\/([A-Za-z]:[\\/])/, '$1');
+  return s.replace(/\\/g, '/');
+}
+
+function splitLines(text) {
+  if (typeof text !== 'string' || !text.length) return [];
+  const normalized = text.replace(/\r\n/g, '\n');
+  const trimmed = normalized.endsWith('\n') ? normalized.slice(0, -1) : normalized;
+  if (!trimmed.length) return [];
+  return trimmed.split('\n');
+}
+
+function diffLineCounts(oldText, newText) {
+  const a = splitLines(oldText || '');
+  const b = splitLines(newText || '');
+  if (!a.length) return { added: b.length, removed: 0 };
+  if (!b.length) return { added: 0, removed: a.length };
+
+  let prefix = 0;
+  const minLen = Math.min(a.length, b.length);
+  while (prefix < minLen && a[prefix] === b[prefix]) prefix++;
+
+  let suffix = 0;
+  while (
+    suffix < minLen - prefix &&
+    a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
+  ) {
+    suffix++;
+  }
+
+  const aMid = a.slice(prefix, a.length - suffix);
+  const bMid = b.slice(prefix, b.length - suffix);
+  if (!aMid.length) return { added: bMid.length, removed: 0 };
+  if (!bMid.length) return { added: 0, removed: aMid.length };
+
+  if (aMid.length * bMid.length <= 250000) {
+    let prev = new Uint32Array(bMid.length + 1);
+    let curr = new Uint32Array(bMid.length + 1);
+    for (let i = 0; i < aMid.length; i++) {
+      for (let j = 0; j < bMid.length; j++) {
+        if (aMid[i] === bMid[j]) {
+          curr[j + 1] = prev[j] + 1;
+        } else {
+          curr[j + 1] = prev[j + 1] >= curr[j] ? prev[j + 1] : curr[j];
+        }
+      }
+      const tmp = prev;
+      prev = curr;
+      curr = tmp;
+      curr.fill(0);
+    }
+    const lcs = prev[bMid.length];
+    return { added: bMid.length - lcs, removed: aMid.length - lcs };
+  }
+
+  const counts = new Map();
+  for (const line of aMid) counts.set(line, (counts.get(line) || 0) + 1);
+  let common = 0;
+  for (const line of bMid) {
+    const c = counts.get(line) || 0;
+    if (c > 0) {
+      common++;
+      counts.set(line, c - 1);
+    }
+  }
+  return { added: bMid.length - common, removed: aMid.length - common };
+}
+
+function extractFileChangesFromToolUpdate(u) {
+  const results = [];
+  const push = (rawPath, added, removed) => {
+    const p = normalizeTouchedPath(rawPath);
+    if (!p) return;
+    results.push({ path: p, added: Number(added) || 0, removed: Number(removed) || 0 });
+  };
+
+  if (Array.isArray(u.content)) {
+    for (const c of u.content) {
+      if (c && typeof c === 'object' && c.type === 'diff' && c.path) {
+        const { added, removed } = diffLineCounts(c.oldText || '', c.newText || '');
+        push(c.path, added, removed);
+      }
+    }
+    if (results.length) return results;
+  }
+
+  let inputObj = null;
+  if (u.rawInput && typeof u.rawInput === 'object') {
+    inputObj = u.rawInput;
+  } else if (typeof u.rawInput === 'string' && u.rawInput.trim().startsWith('{')) {
+    try {
+      inputObj = JSON.parse(u.rawInput);
+    } catch {}
+  }
+
+  const kindStr = String(u.kind || '').toLowerCase();
+  const titleStr = String(u.title || u.name || '');
+  const isWriteKind =
+    kindStr === 'edit' ||
+    kindStr === 'write' ||
+    kindStr === 'delete' ||
+    /\b(write_file|edit_file|apply_edits|replace_file_content|multi_replace_file_content|create_file|patch)\b/i.test(titleStr);
+
+  if (inputObj) {
+    if (Array.isArray(inputObj.edits)) {
+      for (const item of inputObj.edits) {
+        if (!item || typeof item !== 'object') continue;
+        const p = item.path || item.Path;
+        if (!p) continue;
+        if (typeof item.create === 'string') {
+          push(p, splitLines(item.create).length, 0);
+        } else if (Array.isArray(item.hunks)) {
+          let added = 0;
+          let removed = 0;
+          for (const h of item.hunks) {
+            const d = diffLineCounts(h?.target || '', h?.replacement || '');
+            added += d.added;
+            removed += d.removed;
+          }
+          push(p, added, removed);
+        }
+      }
+      if (results.length) return results;
+    }
+
+    const filePath =
+      inputObj.Path ||
+      inputObj.path ||
+      inputObj.file_path ||
+      inputObj.filePath ||
+      inputObj.TargetFile ||
+      inputObj.targetFile ||
+      '';
+
+    if (filePath) {
+      if (Array.isArray(inputObj.Edits)) {
+        let added = 0;
+        let removed = 0;
+        for (const e of inputObj.Edits) {
+          const d = diffLineCounts(e?.Target || e?.target || '', e?.Replacement || e?.replacement || '');
+          added += d.added;
+          removed += d.removed;
+        }
+        push(filePath, added, removed);
+        return results;
+      }
+      const oldStr =
+        inputObj.Target ??
+        inputObj.target ??
+        inputObj.TargetContent ??
+        inputObj.old_string ??
+        inputObj.oldText;
+      const newStr =
+        inputObj.Replacement ??
+        inputObj.replacement ??
+        inputObj.ReplacementContent ??
+        inputObj.new_string ??
+        inputObj.newText;
+      if (typeof oldStr === 'string' || typeof newStr === 'string') {
+        const d = diffLineCounts(typeof oldStr === 'string' ? oldStr : '', typeof newStr === 'string' ? newStr : '');
+        push(filePath, d.added, d.removed);
+        return results;
+      }
+      const contentStr = inputObj.Content ?? inputObj.content ?? inputObj.CodeContent;
+      if (typeof contentStr === 'string' && isWriteKind) {
+        push(filePath, splitLines(contentStr).length, 0);
+        return results;
+      }
+    }
+  }
+
+  if (isWriteKind) {
+    if (Array.isArray(u.locations)) {
+      for (const loc of u.locations) {
+        if (loc?.path) push(loc.path, 0, 0);
+      }
+    }
+    if (!results.length) {
+      const m = titleStr.match(/^File\s+(.+)$/i);
+      if (m) push(m[1], 0, 0);
+    }
+  }
+  return results;
+}
+
+function mergeTurnTouchedFiles(tools) {
+  const byKey = new Map();
+  for (const t of tools || []) {
+    if (!Array.isArray(t?.fileChanges)) continue;
+    for (const fc of t.fileChanges) {
+      const p = normalizeTouchedPath(fc?.path);
+      if (!p) continue;
+      const key = process.platform === 'win32' ? p.toLowerCase() : p;
+      const prev = byKey.get(key);
+      if (prev) {
+        prev.added += Number(fc.added) || 0;
+        prev.removed += Number(fc.removed) || 0;
+      } else {
+        byKey.set(key, {
+          path: p,
+          added: Number(fc.added) || 0,
+          removed: Number(fc.removed) || 0
+        });
+      }
+    }
+  }
+  return Array.from(byKey.values());
 }

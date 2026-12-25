@@ -3,7 +3,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { STRINGS, type Dict, useLocale } from './i18n';
 import { CodeBlock, HighlightedText, tryFormatJson } from './syntax';
-import type { PendingPermission, Snapshot, TaskRecord, TurnRecord, UpdateState } from './types';
+import type { FileChangeRecord, PendingPermission, Snapshot, TaskRecord, TurnRecord, UpdateState } from './types';
 
 const PASSTHROUGH_URL = (url: string) => url;
 
@@ -146,6 +146,200 @@ function formatToolTitle(rawTitle: string): { name: string; summary: string; ful
   return { name: 'Tool', summary: full, full };
 }
 
+function normalizeDisplayPath(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .replace(/^file:\/\/\/?/i, '')
+    .replace(/^\/([A-Za-z]:[\\/])/, '$1')
+    .replace(/\\/g, '/');
+}
+
+function splitNonEmptyLines(text: string): string[] {
+  if (!text) return [];
+  const norm = text.replace(/\r\n/g, '\n');
+  const trimmed = norm.endsWith('\n') ? norm.slice(0, -1) : norm;
+  return trimmed ? trimmed.split('\n') : [];
+}
+
+function countSimpleDiff(oldText: string, newText: string): { added: number; removed: number } {
+  const a = splitNonEmptyLines(oldText);
+  const b = splitNonEmptyLines(newText);
+  if (!a.length) return { added: b.length, removed: 0 };
+  if (!b.length) return { added: 0, removed: a.length };
+  let prefix = 0;
+  const minLen = Math.min(a.length, b.length);
+  while (prefix < minLen && a[prefix] === b[prefix]) prefix++;
+  let suffix = 0;
+  while (suffix < minLen - prefix && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) suffix++;
+  return { added: b.length - prefix - suffix, removed: a.length - prefix - suffix };
+}
+
+function deriveTurnFileChanges(turn: TurnRecord): FileChangeRecord[] {
+  if (Array.isArray(turn.touchedFiles) && turn.touchedFiles.length > 0) {
+    return turn.touchedFiles.filter((f) => f && f.path);
+  }
+  const byKey = new Map<string, FileChangeRecord>();
+  const add = (rawPath: string, added: number, removed: number) => {
+    const p = normalizeDisplayPath(rawPath);
+    if (!p) return;
+    const key = p.toLowerCase();
+    const prev = byKey.get(key);
+    if (prev) {
+      prev.added += added;
+      prev.removed += removed;
+    } else {
+      byKey.set(key, { path: p, added, removed });
+    }
+  };
+  for (const t of turn.tools || []) {
+    if (Array.isArray(t.fileChanges) && t.fileChanges.length > 0) {
+      for (const fc of t.fileChanges) add(fc.path, Number(fc.added) || 0, Number(fc.removed) || 0);
+      continue;
+    }
+    const kind = String(t.kind || '').toLowerCase();
+    const isWrite =
+      kind === 'edit' ||
+      kind === 'write' ||
+      kind === 'delete' ||
+      /\b(write_file|edit_file|apply_edits|replace_file_content|multi_replace_file_content|create_file)\b/i.test(t.title || '');
+    if (!isWrite) continue;
+    let parsed: Record<string, any> | null = null;
+    if (t.input && t.input.trim().startsWith('{')) {
+      try {
+        parsed = JSON.parse(t.input);
+      } catch {}
+    }
+    if (parsed) {
+      if (Array.isArray(parsed.edits)) {
+        for (const item of parsed.edits) {
+          const p = item?.path || item?.Path;
+          if (!p) continue;
+          if (typeof item.create === 'string') {
+            add(p, splitNonEmptyLines(item.create).length, 0);
+          } else if (Array.isArray(item.hunks)) {
+            let a = 0;
+            let r = 0;
+            for (const h of item.hunks) {
+              const d = countSimpleDiff(String(h?.target || ''), String(h?.replacement || ''));
+              a += d.added;
+              r += d.removed;
+            }
+            add(p, a, r);
+          }
+        }
+        continue;
+      }
+      const fp = parsed.Path || parsed.path || parsed.file_path || parsed.filePath || parsed.TargetFile || '';
+      if (fp) {
+        if (Array.isArray(parsed.Edits)) {
+          let a = 0;
+          let r = 0;
+          for (const e of parsed.Edits) {
+            const d = countSimpleDiff(String(e?.Target || e?.target || ''), String(e?.Replacement || e?.replacement || ''));
+            a += d.added;
+            r += d.removed;
+          }
+          add(fp, a, r);
+          continue;
+        }
+        const oldStr = parsed.Target ?? parsed.target ?? parsed.old_string ?? parsed.oldText;
+        const newStr = parsed.Replacement ?? parsed.replacement ?? parsed.new_string ?? parsed.newText;
+        if (typeof oldStr === 'string' || typeof newStr === 'string') {
+          const d = countSimpleDiff(typeof oldStr === 'string' ? oldStr : '', typeof newStr === 'string' ? newStr : '');
+          add(fp, d.added, d.removed);
+          continue;
+        }
+        const contentStr = parsed.Content ?? parsed.content ?? parsed.CodeContent;
+        if (typeof contentStr === 'string') {
+          add(fp, splitNonEmptyLines(contentStr).length, 0);
+          continue;
+        }
+        add(fp, 0, 0);
+        continue;
+      }
+    }
+    const m = (t.title || '').match(/^File\s+(.+)$/i);
+    if (m) add(m[1], 0, 0);
+  }
+  return Array.from(byKey.values());
+}
+
+function splitFileDisplay(rawPath: string, cwd?: string): { name: string; dir: string } {
+  const norm = normalizeDisplayPath(rawPath);
+  let rel = norm;
+  if (cwd) {
+    const normCwd = normalizeDisplayPath(cwd).replace(/\/+$/, '');
+    if (normCwd && norm.toLowerCase().startsWith(`${normCwd.toLowerCase()}/`)) {
+      rel = norm.slice(normCwd.length + 1);
+    }
+  }
+  const idx = rel.lastIndexOf('/');
+  if (idx === -1) return { name: rel, dir: '' };
+  return { name: rel.slice(idx + 1), dir: rel.slice(0, idx) };
+}
+
+function FileChangesCard({ turn, cwd, dict }: { turn: TurnRecord; cwd?: string; dict: Dict }) {
+  const files = useMemo(() => deriveTurnFileChanges(turn), [turn]);
+  const [open, setOpen] = useState(false);
+
+  if (!files.length) return null;
+
+  const addedSum = files.reduce((s, f) => s + (Number(f.added) || 0), 0);
+  const removedSum = files.reduce((s, f) => s + (Number(f.removed) || 0), 0);
+
+  return (
+    <div className="pt-subws-files-card" data-testid={`agy-subws-files-${turn.index}`}>
+      <button
+        type="button"
+        className="pt-subws-files-btn"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span>{dict.filesChanged(files.length)}</span>
+        {(addedSum > 0 || removedSum > 0) && (
+          <span className="pt-subws-file-diff" translate="no">
+            <span className="pt-diff-add">+{addedSum}</span>
+            <span className="pt-diff-del">-{removedSum}</span>
+          </span>
+        )}
+        <span style={{ marginLeft: 'auto', display: 'inline-flex', color: 'var(--muted-foreground)' }}>
+          {Ico.chevRight}
+        </span>
+      </button>
+      {open && (
+        <div className="pt-subws-files-list">
+          {files.map((f) => {
+            const { name, dir } = splitFileDisplay(f.path, cwd);
+            const hasDiff = f.added > 0 || f.removed > 0;
+            return (
+              <button
+                key={f.path}
+                type="button"
+                className="pt-subws-file-row pt-subws-file-row-btn"
+                title={f.path}
+                onClick={() => {
+                  window.dispatchEvent(new CustomEvent('agy-file-unsupported', { detail: f.path }));
+                }}
+              >
+                <span className="pt-subws-file-path" translate="no">
+                  <span className="pt-subws-file-name">{name}</span>
+                  {dir && <span className="pt-subws-file-dir">{dir}</span>}
+                </span>
+                {hasDiff && (
+                  <span className="pt-subws-file-diff" translate="no">
+                    <span className="pt-diff-add">+{f.added}</span>
+                    <span className="pt-diff-del">-{f.removed}</span>
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 const Ico = {
   back: (
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
@@ -176,6 +370,30 @@ const Ico = {
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
       <circle cx="8" cy="8" r="5.5" />
       <path d="M8 5v3.2l2.2 1.3" />
+    </svg>
+  ),
+  info: (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="8" cy="8" r="5.75" />
+      <path d="M8 7.2v3.6" />
+      <circle cx="8" cy="5.1" r="0.65" fill="currentColor" stroke="none" />
+    </svg>
+  ),
+  refresh: (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M13.2 8a5.2 5.2 0 1 1-1.3-3.4" />
+      <path d="M13.2 2.8v2.8h-2.8" />
+    </svg>
+  ),
+  github: (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor">
+      <path fillRule="evenodd" d="M8 1.2a6.8 6.8 0 0 0-2.15 13.25c.34.06.46-.15.46-.33v-1.15c-1.88.41-2.28-.9-2.28-.9-.31-.78-.75-.99-.75-.99-.62-.42.05-.41.05-.41.68.05 1.04.7 1.04.7.6 1.04 1.59.74 1.98.56.06-.44.24-.74.43-.91-1.5-.17-3.08-.75-3.08-3.34 0-.74.26-1.34.7-1.81-.07-.17-.3-.86.07-1.8 0 0 .57-.18 1.87.7a6.5 6.5 0 0 1 3.4 0c1.3-.88 1.87-.7 1.87-.7.37.94.14 1.63.07 1.8.44.47.7 1.07.7 1.81 0 2.6-1.58 3.17-3.09 3.33.24.21.46.62.46 1.26v1.87c0 .18.12.39.47.33A6.8 6.8 0 0 0 8 1.2Z" clipRule="evenodd" />
+    </svg>
+  ),
+  externalLink: (
+    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M9.5 3.2h3.3v3.3M12.8 3.2L7.4 8.6" />
+      <path d="M11.8 9.2v2.7a1 1 0 0 1-1 1H4.1a1 1 0 0 1-1-1V5.2a1 1 0 0 1 1-1h2.7" />
     </svg>
   ),
   terminal: (
@@ -452,6 +670,169 @@ function permOptionLabel(opt: { kind: string; name: string }, dict: Dict): strin
   if (opt.kind === 'reject_once') return dict.permDenyOnce;
   if (opt.kind === 'reject_always') return dict.permDenyAlways;
   return opt.name || opt.kind;
+}
+
+function InfoPopover({
+  state,
+  locale,
+  onSetLocale,
+  onCheck,
+  onApply,
+  onToggleAutoCheck,
+  onOpenRepo,
+  dict
+}: {
+  state?: UpdateState;
+  locale: 'zh' | 'en';
+  onSetLocale: (l: 'zh' | 'en') => void;
+  onCheck: () => Promise<void>;
+  onApply: () => void;
+  onToggleAutoCheck: (next: boolean) => Promise<void>;
+  onOpenRepo: (url: string) => void;
+  dict: Dict;
+}) {
+  const [open, setOpen] = useState(false);
+  const [manualChecked, setManualChecked] = useState(false);
+  const [localAuto, setLocalAuto] = useState<boolean>(state?.autoCheck !== false);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (typeof state?.autoCheck === 'boolean') setLocalAuto(state.autoCheck);
+  }, [state?.autoCheck]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  const version = state?.currentVersion || '1.0.0';
+  const status = state?.status || 'idle';
+  const isChecking = status === 'checking';
+  const isAvailable = status === 'available' && Boolean(state?.latestVersion);
+  const isBusy = isChecking || status === 'downloading' || status === 'installing';
+  const repoUrl = state?.repoUrl || 'https://github.com/Nefelibata-D/Agy-Codex-Bridge';
+
+  return (
+    <div ref={ref} className="pt-subws-pop-anchor">
+      <button
+        type="button"
+        className="pt-subws-icon-btn agy-info-btn"
+        data-active={open ? 'true' : 'false'}
+        onClick={() => setOpen((v) => !v)}
+        title={dict.aboutSettings}
+        aria-label={dict.aboutSettings}
+      >
+        {Ico.info}
+        {isAvailable && <span className="agy-info-dot" />}
+      </button>
+      {open && (
+        <div className="pt-subws-pop-float agy-info-pop" data-side="bottom" data-align="right">
+          <div className="agy-info-head">
+            <span className="agy-info-title">Agy for Codex</span>
+            <span className="agy-info-ver">v{version}</span>
+          </div>
+
+          <button
+            type="button"
+            className="agy-info-row agy-info-row-btn"
+            disabled={isBusy}
+            onClick={async () => {
+              if (isAvailable) {
+                onApply();
+                setOpen(false);
+                return;
+              }
+              setManualChecked(false);
+              await onCheck();
+              setManualChecked(true);
+            }}
+          >
+            <span className="agy-info-row-left">
+              <span style={{ display: 'inline-flex', color: 'var(--muted-foreground)' }}>{Ico.refresh}</span>
+              <span>{isAvailable ? dict.updateNow : dict.checkUpdates}</span>
+            </span>
+            {isChecking ? (
+              <span className="agy-info-hint">{dict.checkingUpdates}</span>
+            ) : isAvailable ? (
+              <span className="agy-info-hint-accent">v{state?.latestVersion}</span>
+            ) : manualChecked && !state?.error ? (
+              <span className="agy-info-hint">{dict.upToDate}</span>
+            ) : null}
+          </button>
+
+          {state?.error && <div className="agy-info-err">{state.error}</div>}
+
+          <div className="agy-info-row">
+            <span>{dict.autoCheckUpdates}</span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={localAuto}
+              className="agy-switch"
+              data-checked={localAuto ? 'true' : 'false'}
+              onClick={async () => {
+                const next = !localAuto;
+                setLocalAuto(next);
+                await onToggleAutoCheck(next);
+              }}
+            >
+              <span className="agy-switch-thumb" />
+            </button>
+          </div>
+
+          <div className="agy-info-sep" />
+
+          <div className="agy-info-row">
+            <span>{dict.languageLabel}</span>
+            <div className="agy-seg">
+              <button
+                type="button"
+                className="agy-seg-btn"
+                data-active={locale === 'zh' ? 'true' : 'false'}
+                onClick={() => onSetLocale('zh')}
+              >
+                中文
+              </button>
+              <button
+                type="button"
+                className="agy-seg-btn"
+                data-active={locale === 'en' ? 'true' : 'false'}
+                onClick={() => onSetLocale('en')}
+              >
+                EN
+              </button>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            className="agy-info-row agy-info-row-btn"
+            onClick={() => {
+              onOpenRepo(repoUrl);
+              setOpen(false);
+            }}
+          >
+            <span className="agy-info-row-left">
+              <span style={{ display: 'inline-flex', color: 'var(--muted-foreground)' }}>{Ico.github}</span>
+              <span>{dict.githubRepo}</span>
+            </span>
+            <span style={{ display: 'inline-flex', color: 'var(--muted-foreground)' }}>{Ico.externalLink}</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
 }
 
 function UpdateBanner({
@@ -1205,15 +1586,24 @@ export default function App() {
               {Ico.trash}
             </button>
           )}
-          <button
-            type="button"
-            className="pt-subws-icon-btn"
-            style={{ fontSize: 11, fontWeight: 600, width: 'auto', padding: '0 6px' }}
-            onClick={() => setLocale(locale === 'zh' ? 'en' : 'zh')}
-            title={dict.switchLang}
-          >
-            {locale === 'zh' ? 'EN' : '中'}
-          </button>
+          <InfoPopover
+            state={snap.updateState}
+            locale={locale}
+            onSetLocale={setLocale}
+            onCheck={async () => {
+              await api('/update/check', 'POST', {}).catch(() => {});
+            }}
+            onApply={() => api('/update/apply', 'POST', {}).catch(() => {})}
+            onToggleAutoCheck={async (autoCheck) => {
+              await api('/update/config', 'POST', { autoCheck }).catch(() => {});
+            }}
+            onOpenRepo={(target) => {
+              api('/open-external', 'POST', { target }).catch(() => {
+                window.open(target, '_blank', 'noopener,noreferrer');
+              });
+            }}
+            dict={dict}
+          />
           <button
             type="button"
             className="pt-subws-icon-btn"
@@ -1539,6 +1929,8 @@ export default function App() {
                         ) : currentTask.error ? (
                           <div style={{ fontSize: 12.5, color: 'var(--error)' }}>{currentTask.error}</div>
                         ) : null}
+
+                        <FileChangesCard turn={turn} cwd={currentTask.cwd} dict={dict} />
 
                         {turn.output && !turnRunning && (
                           <div style={{ display: 'flex', alignItems: 'center', gap: 2, paddingTop: 2 }}>

@@ -18,6 +18,12 @@ export interface UsageStats {
   totalTokens: number;
 }
 
+export interface FileChangeRecord {
+  path: string;
+  added: number;
+  removed: number;
+}
+
 export interface ToolRecord {
   id: string;
   title: string;
@@ -25,6 +31,7 @@ export interface ToolRecord {
   status: string;
   input?: string;
   output?: string;
+  fileChanges?: FileChangeRecord[];
   startedAt?: number;
   updatedAt?: number;
 }
@@ -45,6 +52,7 @@ export interface TurnRecord {
   output: string;
   blocks: TimelineBlock[];
   tools: ToolRecord[];
+  touchedFiles?: FileChangeRecord[];
   permissions: Array<{ title: string; decision: string; ts: number }>;
   usage: UsageStats | null;
   startedAt: number;
@@ -104,11 +112,14 @@ export interface UpdateState {
   currentVersion: string;
   latestVersion: string | null;
   status: 'idle' | 'checking' | 'available' | 'downloading' | 'installing' | 'updated' | 'error';
+  repoUrl?: string;
+  autoCheck?: boolean;
   releaseUrl?: string;
   downloadUrl?: string;
   notes?: string;
   progress: number;
   error: string | null;
+  checkedAt?: number | null;
   simulated?: boolean;
 }
 
