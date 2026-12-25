@@ -158,7 +158,7 @@ index 1e9232d..2202ba3 100644
        permissions: Array.isArray(adapter.capabilities?.permissions) ? [...adapter.capabilities.permissions] : ['read-only']
      }
 diff --git a/lib/external-agent.mjs b/lib/external-agent.mjs
-index c1742df..8803819 100644
+index c1742df..e78fd03 100644
 --- a/lib/external-agent.mjs
 +++ b/lib/external-agent.mjs
 @@ -1,6 +1,7 @@
@@ -365,7 +365,16 @@ index c1742df..8803819 100644
            } catch {}
          }
        } catch {}
-@@ -6600,13 +6695,20 @@ export function createExternalAgentService({
+@@ -6578,7 +6673,7 @@ export function createExternalAgentService({
+     };
+   }
+ 
+-  function deleteSession({ sessionId } = {}) {
++  function deleteSession({ sessionId, cascade = true } = {}) {
+     const cleanId = typeof sessionId === 'string' ? sessionId.trim() : '';
+     if (!isValidSessionId(cleanId)) {
+       return { ok: false, code: 'invalid-session-id', error: 'Invalid sessionId format' };
+@@ -6600,13 +6695,22 @@ export function createExternalAgentService({
  
      let removedFile = false;
      const fp = sessionFilePath(dataDir, cleanId);
@@ -380,13 +389,15 @@ index c1742df..8803819 100644
 +    liveSessions.delete(cleanId);
 +    activeSteerHandlers.delete(cleanId);
      cleanupAbortMarkers([cleanId]);
-+    const recentEntry = snap.recent.find(r => r.sessionId === cleanId) || null;
-+    const cascadeTarget = deletedRecord?.adapterSessionId ? deletedRecord : (recentEntry || deletedRecord);
-+    cascadeDeleteCompanionThread(cascadeTarget);
++    if (cascade !== false) {
++      const recentEntry = snap.recent.find(r => r.sessionId === cleanId) || null;
++      const cascadeTarget = deletedRecord?.adapterSessionId ? deletedRecord : (recentEntry || deletedRecord);
++      cascadeDeleteCompanionThread(cascadeTarget);
++    }
  
      return {
        ok: true,
-@@ -6617,6 +6719,50 @@ export function createExternalAgentService({
+@@ -6617,6 +6721,50 @@ export function createExternalAgentService({
      };
    }
  
@@ -437,7 +448,7 @@ index c1742df..8803819 100644
    function abortWorker({ sessionId } = {}) {
      const cleanId = typeof sessionId === 'string' ? sessionId.trim() : '';
      if (!isValidSessionId(cleanId)) {
-@@ -6710,6 +6856,7 @@ export function createExternalAgentService({
+@@ -6710,6 +6858,7 @@ export function createExternalAgentService({
      getSessionDetail,
      clearRecentWorkers,
      deleteSession,
@@ -446,7 +457,7 @@ index c1742df..8803819 100644
      markSessionError
    };
 diff --git a/lib/native-host.mjs b/lib/native-host.mjs
-index d55023b..88c569d 100644
+index d55023b..da23f86 100644
 --- a/lib/native-host.mjs
 +++ b/lib/native-host.mjs
 @@ -1,7 +1,7 @@
@@ -528,7 +539,18 @@ index d55023b..88c569d 100644
          else if (request.method === 'external.workers.clear') {
            const conversationId = typeof request.conversationId === 'string' ? request.conversationId.trim() : '';
            const unattributedOnly = Boolean(request.unattributedOnly);
-@@ -4361,6 +4415,9 @@ export function startNativeIntegration({ parseSessionData = defaultParseSessionD
+@@ -3482,8 +3536,9 @@ export function startNativeIntegration({ parseSessionData = defaultParseSessionD
+         }
+         else if (request.method === 'external.workers.delete') {
+           const sessionId = typeof request.sessionId === 'string' ? request.sessionId.trim() : '';
++          const cascade = request.cascade !== false;
+           reply = typeof externalAgent.deleteSession === 'function'
+-            ? externalAgent.deleteSession({ sessionId })
++            ? externalAgent.deleteSession({ sessionId, cascade })
+             : { ok: false, code: 'unsupported', error: 'deleteSession is unavailable' };
+         }
+         else if (request.method === 'beta.aiListModels') {
+@@ -4361,6 +4416,9 @@ export function startNativeIntegration({ parseSessionData = defaultParseSessionD
      try { thinkingTranslator.flushCache?.(); } catch {}
      try { quota.flush?.(); } catch {}
      for (const tracker of sshQuotaTrackers.values()) { try { tracker.flush?.(); } catch {} }
@@ -539,7 +561,7 @@ index d55023b..88c569d 100644
        if (!sends.length) return Promise.resolve();
        let cleanupTimer;
 diff --git a/lib/native-panels.js b/lib/native-panels.js
-index f164678..02b4871 100644
+index f164678..24b2556 100644
 --- a/lib/native-panels.js
 +++ b/lib/native-panels.js
 @@ -268,6 +268,8 @@
@@ -651,7 +673,16 @@ index f164678..02b4871 100644
          const thinkText=String(step?.thinking||'').trim();
          const calls=Array.isArray(step?.toolCalls)?step.toolCalls:[];
          const stepText=String(step?.text||'').trim();
-@@ -3205,7 +3229,8 @@
+@@ -3156,6 +3180,8 @@
+       const [permPopoverOpen,setPermPopoverOpen]=R.useState(false);
+       const [permissionOverrides,setPermissionOverrides]=R.useState(()=>new Map());
+       const [sidebarOpen,setSidebarOpen]=R.useState(true);
++      const [deleteModal,setDeleteModal]=R.useState(null);
++      const [deletingSession,setDeletingSession]=R.useState(false);
+       const [nowMs,setNowMs]=R.useState(()=>Date.now());
+       const pageRef=R.useRef?R.useRef(null):R.useState(()=>({current:null}))[0];
+       const feedRef=R.useRef?R.useRef(null):R.useState(()=>({current:null}))[0];
+@@ -3205,7 +3231,8 @@
        const desiredPermIndex=Math.max(0,permOptions.findIndex(opt=>opt.value===desiredPermission));
        const activePermMeta=permOptions[Math.min(desiredPermIndex,allowedPermIndex)];
        const isSelectedRunning=activeIdSet.has(selectedId)&&isActiveRunningWorker(session);
@@ -661,7 +692,7 @@ index f164678..02b4871 100644
        const firstSessionId=String(allItems[0]?.sessionId||'');
        const renderDetailLoading=()=>h('div',{className:'pt-subws-live',role:'status','data-testid':'agy-subws-loading'},subLabel('正在加载对话记录…','Loading conversation…'));
  
-@@ -3263,7 +3288,12 @@
+@@ -3263,7 +3290,12 @@
                }else if(res?.code==='session-not-found'){
                  externalDetailCache.delete(reqId);
                }else return;
@@ -675,7 +706,7 @@ index f164678..02b4871 100644
              }catch{}
            })().finally(()=>pending.details.delete(reqId));
            pending.details.set(reqId,req);
-@@ -3319,13 +3349,35 @@
+@@ -3319,13 +3351,35 @@
        },[selectedId,scopedConvId]);
  
        R.useEffect(()=>{
@@ -714,7 +745,7 @@ index f164678..02b4871 100644
  
        R.useEffect(()=>{
          if(!isSelectedRunning)return;
-@@ -3480,11 +3532,40 @@
+@@ -3480,11 +3534,40 @@
          if(isDocked)env.selectAuxSubagent?.(next);
        };
  
@@ -756,7 +787,7 @@ index f164678..02b4871 100644
          setSending(true);
          setSendError('');
          setDraft('');
-@@ -3733,38 +3814,49 @@
+@@ -3733,38 +3816,49 @@
          const isFailed=!isRunning&&tc?.ok===false;
          const dataOk=isRunning?undefined:isFailed?'false':'true';
          const name=String(tc?.name||'tool');
@@ -823,7 +854,7 @@ index f164678..02b4871 100644
          if(NativeK0){
            return h('div',{key:`tc-${toolKey}`,className:'pt-subws-tool','data-ok':dataOk,'data-testid':`agy-subws-tool-${toolKey}`},
              h(NativeK0,{
-@@ -3786,39 +3878,8 @@
+@@ -3786,39 +3880,8 @@
  
        const renderThinkingNode=seg=>{
          const thinkKey=seg.key;
@@ -865,7 +896,7 @@ index f164678..02b4871 100644
        };
  
        const renderToolGroup=(seg,ti,turnStartedAt)=>{
-@@ -3834,13 +3895,9 @@
+@@ -3834,13 +3897,9 @@
              :renderToolCall(item.tc,ti,item.stepIndex,item.callIndex)));
          const buildTriggerContent=expanded=>h(R.Fragment,null,
            renderNativeShimmerText(groupLabel,Boolean(seg.isActive)&&!expanded),
@@ -880,7 +911,7 @@ index f164678..02b4871 100644
              h(NativeK0,{
                defaultExpanded:Boolean(seg.isActive),
                isActive:Boolean(seg.isActive),
-@@ -3879,6 +3936,53 @@
+@@ -3879,6 +3938,53 @@
          const isTurnTerminal=['completed','failed','timeout','aborted','stale'].includes(turn?.status);
          const isTurnRunning=isLastTurn&&!isTurnTerminal&&isSelectedRunning;
          const segments=buildSubagentTurnSegments(steps,ti,isTurnRunning,showFinal);
@@ -934,7 +965,7 @@ index f164678..02b4871 100644
          return h('div',{key:turn?.id||`turn-${ti}`,className:'pt-subws-turn','data-testid':`agy-subws-turn-${ti}`},
            rawPrompt&&h('div',{className:'pt-ext-user-bubble-row'},
              h('div',{className:'pt-ext-user-bubble-frame','data-testid':`agy-subws-prompt-frame-${ti}`},
-@@ -3892,11 +3996,8 @@
+@@ -3892,11 +3998,8 @@
                        onClick:()=>setExpandedPrompts(prev=>({...prev,[promptKey]:!prev[promptKey]}))
                      },promptOpen?text('收起','Collapse'):text('展开','Expand')))
                  :h('div',{className:'pt-ext-user-bubble-inner','data-testid':`agy-subws-prompt-${ti}`},rawPrompt))),
@@ -948,7 +979,7 @@ index f164678..02b4871 100644
            showFinal&&h(NativeSubagentMarkdown,{markdown:finalText,className:'pt-subws-md',testId:`agy-subws-final-${ti}`}),
            turn?.error&&h('div',{className:'pt-proxy-feedback','data-tone':'error',role:'alert','data-testid':`agy-subws-turn-error-${ti}`},String(turn.error)),
            renderChangedFilesCard(turn?.touchedFiles,String(ti)));
-@@ -4054,6 +4155,26 @@
+@@ -4054,6 +4157,21 @@
            h('div',{className:'pt-subws-head-left','data-testid':'agy-ext-subagent-title'},
              h('h1',{className:'pt-subws-title','data-testid':'agy-subws-title','data-pt-tip':roleTitle,'data-pt-tip-place':'bottom'},roleTitle)),
            h('div',{className:'pt-subws-head-right'},
@@ -957,25 +988,20 @@ index f164678..02b4871 100644
 +              size:'icon',
 +              type:'button',
 +              className:'pt-subws-icon-btn',
-+              'aria-label':text('删除会话（同步删除 Codex 对话）','Delete session (cascade delete Codex thread)'),
-+              'data-pt-tip':text('删除会话（同步删除 Codex 对话）','Delete session (cascade delete Codex thread)'),
++              'aria-label':text('删除会话','Delete session'),
++              'data-pt-tip':text('删除会话','Delete session'),
 +              'data-pt-tip-place':'bottom',
 +              'data-testid':'agy-ext-subagent-delete',
-+              onClick:async()=>{
-+                const sid=selectedId;
-+                const res=await env.deleteExternalWorker(sid).catch(()=>({ok:false}));
-+                if(res?.ok!==false){
-+                  const remaining=allItems.filter(it=>String(it?.sessionId||'')!==sid);
-+                  if(remaining.length>0)selectSession(String(remaining[0].sessionId));
-+                  else selectSession('');
-+                  if(typeof env.refreshExternalWorkers==='function')void env.refreshExternalWorkers(scopedConvId);
-+                }
++              onClick:()=>{
++                const curItem=allItems.find(it=>String(it?.sessionId||'')===selectedId)||session||{};
++                const hasCompanion=Boolean(curItem?.backend==='companion'||session?.backend==='companion'||curItem?.adapterSessionId||session?.adapterSessionId);
++                setDeleteModal({sessionId:selectedId,title:roleTitle,hasCompanion});
 +              }
 +            },icon('delete',15,{'aria-hidden':true})),
              h(Uy,{
                variant:'ghost',
                size:'sm',
-@@ -4130,8 +4251,8 @@
+@@ -4130,8 +4248,8 @@
                        sessionFiles.length>0&&renderChangedFilesCard(sessionFiles,'session'),
                        isLoadingDetail
                          ?renderDetailLoading()
@@ -986,7 +1012,7 @@ index f164678..02b4871 100644
              h('div',{className:'pt-subws-composer-wrap pt-subws-composer-inner'},
                h('div',{className:'pt-subws-composer'},
                  clearState.error&&h('div',{className:'pt-proxy-feedback','data-tone':'error',role:'alert','data-testid':'agy-subws-clear-error'},clearState.error),
-@@ -4152,9 +4273,13 @@
+@@ -4152,9 +4270,13 @@
                    className:'pt-subws-input',
                    rows:1,
                    value:draft,
@@ -1003,7 +1029,7 @@ index f164678..02b4871 100644
                    'data-testid':'agy-ext-subagent-input',
                    onChange:e=>{
                      setDraft(e?.target?.value??'');
-@@ -4194,17 +4319,29 @@
+@@ -4194,17 +4316,29 @@
                        onClick:()=>{void handleCopyResume();}
                      },icon(copiedResume?'check':'terminal',15,{'aria-hidden':true})),
                      isSelectedRunning
@@ -1044,8 +1070,107 @@ index f164678..02b4871 100644
                        :h(Uy,{
                            variant:'primary',
                            size:'icon',
+@@ -4277,7 +4411,97 @@
+                 active:String(item?.sessionId||'')===selectedId,
+                 testIdPrefix:'agy-subws-side-row',
+                 onClick:selectSession
+-              }))))));
++              })))),
++        deleteModal&&h('div',{
++          'data-testid':'agy-ext-subagent-delete-dialog',
++          style:{
++            position:'fixed',top:0,left:0,
++            width:'var(--agy-viewport-width, 100vw)',height:'var(--agy-viewport-height, 100vh)',
++            zIndex:99980,display:'flex',alignItems:'center',justifyContent:'center',
++            background:'rgba(0,0,0,0.42)',padding:16,boxSizing:'border-box'
++          },
++          onMouseDown:e=>{if(e.target===e.currentTarget&&!deletingSession)setDeleteModal(null);}
++        },
++          h('div',{
++            style:{
++              width:'min(420px, calc(var(--agy-viewport-width, 100vw) - 32px))',
++              background:'var(--card)',color:'var(--foreground)',
++              border:'1px solid var(--border)',borderRadius:12,
++              boxShadow:'0 16px 40px rgba(0,0,0,0.28)',padding:16,
++              display:'flex',flexDirection:'column',gap:12
++            },
++            onMouseDown:e=>e.stopPropagation()
++          },
++            h('div',{style:{fontSize:14,fontWeight:600}},text('删除子智能体','Delete subagent')),
++            deleteModal.title&&h('div',{style:{fontSize:12.5,color:'var(--muted-foreground)',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},deleteModal.title),
++            h('div',{style:{fontSize:12.5,color:'var(--foreground)',lineHeight:1.5}},
++              deleteModal.hasCompanion
++                ?text('选择仅移除 Antigravity 本地记录，或同时删除对应的 Codex 原生对话。','Choose to remove only the local Antigravity record, or also delete the linked Codex thread.')
++                :text('永久删除此子智能体记录？此操作不可撤销。','Delete this subagent record permanently? This action cannot be undone.')),
++            h('div',{style:{display:'flex',justifyContent:'flex-end',flexWrap:'wrap',gap:8}},
++              h('button',{
++                type:'button',
++                disabled:deletingSession,
++                onClick:()=>setDeleteModal(null),
++                style:{
++                  padding:'6px 12px',borderRadius:8,border:'1px solid var(--border)',
++                  background:'var(--secondary)',color:'var(--foreground)',fontSize:12.5,cursor:deletingSession?'default':'pointer'
++                }
++              },text('取消','Cancel')),
++              deleteModal.hasCompanion&&h('button',{
++                type:'button',
++                disabled:deletingSession,
++                'data-testid':'agy-ext-subagent-delete-local',
++                onClick:async()=>{
++                  if(deletingSession)return;
++                  setDeletingSession(true);
++                  const sid=deleteModal.sessionId;
++                  try{
++                    const res=await env.deleteExternalWorker(sid,{cascade:false}).catch(()=>({ok:false}));
++                    if(res?.ok!==false){
++                      const remaining=allItems.filter(it=>String(it?.sessionId||'')!==sid);
++                      if(remaining.length>0)selectSession(String(remaining[0].sessionId));
++                      else selectSession('');
++                      if(typeof env.refreshExternalWorkers==='function')void env.refreshExternalWorkers(scopedConvId);
++                    }
++                  }finally{
++                    setDeletingSession(false);
++                    setDeleteModal(null);
++                  }
++                },
++                style:{
++                  padding:'6px 12px',borderRadius:8,border:'1px solid var(--border)',
++                  background:'transparent',color:'var(--foreground)',fontSize:12.5,fontWeight:500,
++                  opacity:deletingSession?0.55:1,cursor:deletingSession?'default':'pointer'
++                }
++              },text('仅删除记录','Local only')),
++              h('button',{
++                type:'button',
++                disabled:deletingSession,
++                'data-testid':'agy-ext-subagent-delete-confirm',
++                onClick:async()=>{
++                  if(deletingSession)return;
++                  setDeletingSession(true);
++                  const sid=deleteModal.sessionId;
++                  try{
++                    const res=await env.deleteExternalWorker(sid,{cascade:true}).catch(()=>({ok:false}));
++                    if(res?.ok!==false){
++                      const remaining=allItems.filter(it=>String(it?.sessionId||'')!==sid);
++                      if(remaining.length>0)selectSession(String(remaining[0].sessionId));
++                      else selectSession('');
++                      if(typeof env.refreshExternalWorkers==='function')void env.refreshExternalWorkers(scopedConvId);
++                    }
++                  }finally{
++                    setDeletingSession(false);
++                    setDeleteModal(null);
++                  }
++                },
++                style:{
++                  padding:'6px 12px',borderRadius:8,border:'none',
++                  background:'var(--destructive, var(--error, #ef4444))',color:'#fff',
++                  fontSize:12.5,fontWeight:500,opacity:deletingSession?0.55:1,cursor:deletingSession?'default':'pointer'
++                }
++              },deleteModal.hasCompanion?text('同步删除 Codex 对话','Also delete Codex thread'):text('删除','Delete')))))));
+     }
+     function AuxSubagentTab({sessionId=''}){
+       useData();
 diff --git a/lib/native-ui.js b/lib/native-ui.js
-index 25abcd7..5ba853a 100644
+index 25abcd7..bcb0751 100644
 --- a/lib/native-ui.js
 +++ b/lib/native-ui.js
 @@ -5725,7 +5725,22 @@
@@ -1071,12 +1196,18 @@ index 25abcd7..5ba853a 100644
        abortExternalWorker: sessionId => {
          const id = sessionId && typeof sessionId === 'object' ? String(sessionId.sessionId ?? '').trim() : String(sessionId ?? '').trim();
          return request('external.workers.abort', { sessionId: id }, 10000);
-@@ -5783,7 +5798,32 @@
+@@ -5781,9 +5796,36 @@
+           return res;
+         });
        },
-       deleteExternalWorker: sessionId => {
-         const id = sessionId && typeof sessionId === 'object' ? String(sessionId.sessionId ?? '').trim() : String(sessionId ?? '').trim();
+-      deleteExternalWorker: sessionId => {
+-        const id = sessionId && typeof sessionId === 'object' ? String(sessionId.sessionId ?? '').trim() : String(sessionId ?? '').trim();
 -        return request('external.workers.delete', { sessionId: id }, 10000);
-+        return request('external.workers.delete', { sessionId: id }, 15000).then(res => {
++      deleteExternalWorker: (sessionId, opts) => {
++        const isObj = sessionId && typeof sessionId === 'object';
++        const id = isObj ? String(sessionId.sessionId ?? '').trim() : String(sessionId ?? '').trim();
++        const cascade = isObj ? (sessionId.cascade !== false) : (opts?.cascade !== false);
++        return request('external.workers.delete', { sessionId: id, cascade }, 15000).then(res => {
 +          if (res?.ok !== false && id) {
 +            const dropId = list => (Array.isArray(list) ? list : []).filter(w => String(w?.sessionId || '') !== id);
 +            for (const [cidKey, prev] of externalWorkersByConv) {
