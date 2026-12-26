@@ -1,3 +1,55 @@
+diff --git a/lib/codex-bridge.mjs b/lib/codex-bridge.mjs
+index b227260..4e7ccd2 100644
+--- a/lib/codex-bridge.mjs
++++ b/lib/codex-bridge.mjs
+@@ -1593,6 +1593,12 @@ export function inferContextWindowLimit(model = '') {
+   return 200_000;
+ }
+ 
++const CODEX_NON_TOOL_ITEMS = new Set(['reasoning', 'agent_message', 'user_message', 'error']);
++
++function isCodexToolItem(type) {
++  return Boolean(type) && !CODEX_NON_TOOL_ITEMS.has(type);
++}
++
+ function normalizeCodexTokenUsage(raw) {
+   if (!raw || typeof raw !== 'object') return null;
+   const inputTokens = Math.max(0, Math.round(Number(raw.input_tokens ?? raw.inputTokens ?? 0) || 0));
+@@ -2148,6 +2154,7 @@ export async function runCodexExec({
+     let turnFailedError = '';
+     const nonFatalWarnings = [];
+     let eventContextWindow = null;
++    let sawToolItem = false;
+     let fallbackLastInputTokens = 0;
+     let fallbackLastCachedTokens = 0;
+     let completedUsage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, totalTokens: 0 };
+@@ -2553,6 +2560,7 @@ export async function runCodexExec({
+ 
+       if (evType === 'item.started') {
+         const itemType = ev.item?.type || '';
++        if (isCodexToolItem(itemType)) sawToolItem = true;
+         const toolKey = localToolKey(ev.item);
+         if (toolKey || itemType === 'reasoning' || itemType === 'agent_message') {
+           lastWorkAt = monotonicNow();
+@@ -2568,6 +2576,7 @@ export async function runCodexExec({
+       if (evType === 'item.completed') {
+         const item = ev.item && typeof ev.item === 'object' ? ev.item : ev;
+         const itemType = typeof item.type === 'string' ? item.type : '';
++        if (isCodexToolItem(itemType)) sawToolItem = true;
+         const toolKey = localToolKey(item);
+         if (toolKey || itemType === 'reasoning' || itemType === 'agent_message') {
+           lastWorkAt = monotonicNow();
+@@ -2835,7 +2844,9 @@ export async function runCodexExec({
+           outputTokens: nextOutput,
+           totalTokens: completedUsage.totalTokens + rawTotal
+         };
+-        if (inputTokens > 0) {
++        // This usage adds up every model request (and earlier turns after a resume), so it only
++        // equals the context size when a fresh turn made a single request (#871).
++        if (inputTokens > 0 && !cleanSessionId && !sawToolItem && steps.length <= 1) {
+           fallbackLastInputTokens = inputTokens;
+           fallbackLastCachedTokens = cachedInputTokens;
+         }
 diff --git a/lib/companion-adapter-bridge.mjs b/lib/companion-adapter-bridge.mjs
 index 6d30c1a..8e56102 100644
 --- a/lib/companion-adapter-bridge.mjs
@@ -158,7 +210,7 @@ index 1e9232d..2202ba3 100644
        permissions: Array.isArray(adapter.capabilities?.permissions) ? [...adapter.capabilities.permissions] : ['read-only']
      }
 diff --git a/lib/external-agent.mjs b/lib/external-agent.mjs
-index e8cb667..55f0095 100644
+index c1742df..55f0095 100644
 --- a/lib/external-agent.mjs
 +++ b/lib/external-agent.mjs
 @@ -1,6 +1,7 @@
@@ -210,7 +262,19 @@ index e8cb667..55f0095 100644
    const healthMap = new Map();
  
    function getHealthEntry(key) {
-@@ -5457,9 +5464,13 @@ export function createExternalAgentService({
+@@ -4947,8 +4954,9 @@ export function createExternalAgentService({
+               }).speedTps
+             }
+           : computeTelemetrySnapshot({
+-              lastInputTokens: hasLastInput ? res.lastInputTokens : (res.usage?.inputTokens || 0),
+-              lastCachedTokens: hasLastInput ? (Number(res.lastCachedTokens) || 0) : (res.usage?.cachedInputTokens || 0),
++              // res.usage covers the whole turn, not the last request, so it cannot stand in here (#871).
++              lastInputTokens: hasLastInput ? res.lastInputTokens : 0,
++              lastCachedTokens: hasLastInput ? (Number(res.lastCachedTokens) || 0) : 0,
+               explicitContextWindow: explicitCtx,
+               model: displayModel,
+               outputTokens: res.usage?.outputTokens || 0,
+@@ -5456,9 +5464,13 @@ export function createExternalAgentService({
        ...(ephemeral ? { ephemeral: true, resumable: false } : (!adapter.capabilities?.resume ? { resumable: false } : {})),
        maxSteps: 0,
        startedAt: resumeSession?.startedAt || turnStartedAt,
@@ -224,7 +288,7 @@ index e8cb667..55f0095 100644
      function persist(status, phase, snapshot = {}, error = '') {
        const ts = now();
        const finishedAt = status === 'running' ? null : ts;
-@@ -5534,12 +5545,39 @@ export function createExternalAgentService({
+@@ -5533,12 +5545,39 @@ export function createExternalAgentService({
          resumeCommand: ephemeral ? '' : (snapshot.resumeCommand || record.resumeCommand || ''),
          turns: ephemeral ? [] : record.turns
        });
@@ -265,7 +329,7 @@ index e8cb667..55f0095 100644
      try {
        const result = await runCompanionAdapterExecFn({
          adapter,
-@@ -5556,8 +5594,34 @@ export function createExternalAgentService({
+@@ -5555,8 +5594,34 @@ export function createExternalAgentService({
          env,
          now,
          signal,
@@ -300,7 +364,7 @@ index e8cb667..55f0095 100644
        persist('completed', 'completed', result);
        return {
          ...record,
-@@ -5566,6 +5630,8 @@ export function createExternalAgentService({
+@@ -5565,6 +5630,8 @@ export function createExternalAgentService({
          durationMs: turnDurationMs
        };
      } catch (err) {
@@ -309,7 +373,7 @@ index e8cb667..55f0095 100644
        const status = isAbortError(err) ? 'aborted' : (isTimeoutError(err) ? 'timeout' : 'failed');
        persist(status, status === 'aborted' ? status : 'failed', {}, err.message);
        throw err;
-@@ -6516,6 +6582,16 @@ export function createExternalAgentService({
+@@ -6515,6 +6582,16 @@ export function createExternalAgentService({
      if (!isValidSessionId(cleanId)) {
        return { ok: false, code: 'invalid-session-id', error: 'Invalid sessionId format' };
      }
@@ -326,7 +390,7 @@ index e8cb667..55f0095 100644
      let raw = readSessionRecord(dataDir, cleanId);
      if (!raw) {
        return { ok: false, code: 'session-not-found', error: `Worker session not found: ${cleanId}` };
-@@ -6537,6 +6613,25 @@ export function createExternalAgentService({
+@@ -6536,6 +6613,25 @@ export function createExternalAgentService({
      };
    }
  
@@ -352,7 +416,7 @@ index e8cb667..55f0095 100644
    function clearRecentWorkers({ conversationId = '', unattributedOnly = false } = {}) {
      const snap = readReconciledLiveStatusSnapshot({ includeAllRecent: true });
      const onlyUnattributed = Boolean(unattributedOnly);
-@@ -6558,11 +6653,15 @@ export function createExternalAgentService({
+@@ -6557,11 +6653,15 @@ export function createExternalAgentService({
            if (!name.endsWith('.json')) continue;
            const sid = name.slice(0, -5);
            if (activeIds.has(sid)) continue;
@@ -369,7 +433,7 @@ index e8cb667..55f0095 100644
            } catch {}
          }
        } catch {}
-@@ -6579,7 +6678,7 @@ export function createExternalAgentService({
+@@ -6578,7 +6678,7 @@ export function createExternalAgentService({
      };
    }
  
@@ -378,7 +442,7 @@ index e8cb667..55f0095 100644
      const cleanId = typeof sessionId === 'string' ? sessionId.trim() : '';
      if (!isValidSessionId(cleanId)) {
        return { ok: false, code: 'invalid-session-id', error: 'Invalid sessionId format' };
-@@ -6601,13 +6700,22 @@ export function createExternalAgentService({
+@@ -6600,13 +6700,22 @@ export function createExternalAgentService({
  
      let removedFile = false;
      const fp = sessionFilePath(dataDir, cleanId);
@@ -401,7 +465,7 @@ index e8cb667..55f0095 100644
  
      return {
        ok: true,
-@@ -6618,6 +6726,50 @@ export function createExternalAgentService({
+@@ -6617,6 +6726,50 @@ export function createExternalAgentService({
      };
    }
  
@@ -452,7 +516,7 @@ index e8cb667..55f0095 100644
    function abortWorker({ sessionId } = {}) {
      const cleanId = typeof sessionId === 'string' ? sessionId.trim() : '';
      if (!isValidSessionId(cleanId)) {
-@@ -6711,6 +6863,7 @@ export function createExternalAgentService({
+@@ -6710,6 +6863,7 @@ export function createExternalAgentService({
      getSessionDetail,
      clearRecentWorkers,
      deleteSession,
@@ -613,7 +677,7 @@ index 7a41fe4..3197ea2 100644
        if (!sends.length) return Promise.resolve();
        let cleanupTimer;
 diff --git a/lib/native-panels.js b/lib/native-panels.js
-index 152b485..593528b 100644
+index f5a9c9c..d0954cb 100644
 --- a/lib/native-panels.js
 +++ b/lib/native-panels.js
 @@ -268,6 +268,8 @@
@@ -625,29 +689,38 @@ index 152b485..593528b 100644
        .pt-skel{display:block;border-radius:6px;background:linear-gradient(90deg,color-mix(in srgb,var(--secondary) 78%,transparent) 25%,color-mix(in srgb,var(--foreground) 7%,var(--secondary)) 50%,color-mix(in srgb,var(--secondary) 78%,transparent) 75%);background-size:200% 100%;animation:pt-skel-shimmer 1.6s ease-in-out infinite}
        .pt-skel-pill{border-radius:9999px}
        .pt-skel-ring{width:172px;max-width:100%;aspect-ratio:1;flex:none;background:linear-gradient(90deg,var(--secondary) 25%,color-mix(in srgb,var(--foreground) 7%,var(--secondary)) 50%,var(--secondary) 75%);background-size:200% 100%;mask-image:radial-gradient(circle closest-side,transparent 71%,#000 72% 84%,transparent 85%);animation:pt-skel-shimmer 1.6s ease-in-out infinite}
-@@ -971,7 +973,7 @@
-       .pt-subws-col,.pt-subws-feed-inner{max-width:680px;max-width:min(680px,100%);width:100%;min-width:0;margin:0 auto;display:flex;flex-direction:column;gap:12px;box-sizing:border-box}
-       .pt-subws-page[data-mode=docked] .pt-subws-col,.pt-subws-page[data-mode=docked] .pt-subws-feed-inner{max-width:min(680px,100%);gap:10px}
+@@ -966,10 +968,10 @@
+       .pt-subws-page[data-mode=docked] .pt-subws-title{font-size:13px}
+       .pt-subws-body{display:flex;flex:1;min-width:0;min-height:0;overflow:hidden}
+       .pt-subws-main{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0;overflow:hidden}
+-      .pt-subws-scroll{flex:1;min-height:0;min-width:0;width:100%;overflow-y:auto;overflow-x:hidden;padding:16px 20px;box-sizing:border-box}
+-      .pt-subws-page[data-mode=docked] .pt-subws-scroll{padding:12px 16px}
+-      .pt-subws-col,.pt-subws-feed-inner{max-width:680px;max-width:min(680px,100%);width:100%;min-width:0;margin:0 auto;display:flex;flex-direction:column;gap:12px;box-sizing:border-box}
+-      .pt-subws-page[data-mode=docked] .pt-subws-col,.pt-subws-page[data-mode=docked] .pt-subws-feed-inner{max-width:min(680px,100%);gap:10px}
++      .pt-subws-scroll{flex:1;min-height:0;min-width:0;width:100%;overflow-y:auto;overflow-x:hidden;padding:16px 20px 24px;box-sizing:border-box}
++      .pt-subws-page[data-mode=docked] .pt-subws-scroll{padding:12px 16px 20px}
++      .pt-subws-col,.pt-subws-feed-inner{max-width:680px;max-width:min(680px,100%);width:100%;min-width:0;margin:0 auto;display:flex;flex-direction:column;gap:14px;box-sizing:border-box}
++      .pt-subws-page[data-mode=docked] .pt-subws-col,.pt-subws-page[data-mode=docked] .pt-subws-feed-inner{max-width:min(680px,100%);gap:12px}
        .pt-subws-summary{display:flex;align-items:center;flex-wrap:wrap;gap:12px;font-size:12px;line-height:1.4;color:var(--muted-foreground);font-variant-numeric:tabular-nums}
--      .pt-subws-turn{display:flex;flex-direction:column;gap:12px;width:100%;min-width:0;box-sizing:border-box;max-width:100%}
-+      .pt-subws-turn{display:flex;flex-direction:column;gap:4px;width:100%;min-width:0;box-sizing:border-box;max-width:100%}
+       .pt-subws-turn{display:flex;flex-direction:column;gap:12px;width:100%;min-width:0;box-sizing:border-box;max-width:100%}
        .pt-ext-user-bubble-row{display:flex;justify-content:flex-end;width:100%;min-width:0;max-width:100%;padding:1px 2px;box-sizing:border-box}
-       .pt-ext-user-bubble-frame{position:relative;max-width:88%;min-width:0;flex:0 1 auto;border-radius:12px;border:1px solid color-mix(in srgb,var(--border) 90%,transparent);padding:0;background:color-mix(in srgb,var(--secondary) 72%,var(--card));background-clip:padding-box;overflow:hidden;box-sizing:border-box}
-       .pt-ext-user-bubble-inner{padding:8px 13px;border-radius:inherit;background:transparent;color:var(--foreground);font-size:13.5px;line-height:1.5;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;min-width:0;max-width:100%;box-sizing:border-box}
-@@ -987,7 +989,11 @@
+@@ -987,7 +989,14 @@
        .pt-subws-k0-think{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;font-weight:var(--agy-fw-normal,400);color:var(--muted-foreground)}
        .pt-subws-k0-think[data-expanded=true]{color:var(--foreground)}
        .pt-subws-k0-files{display:inline-flex;align-items:center;gap:8px;min-width:0;width:100%;font-size:12.5px;font-weight:var(--agy-fw-medium,500);color:var(--foreground)}
 -      .pt-subws-group-list{display:flex;flex-direction:column;gap:2px;padding:2px 0 4px;min-width:0;max-width:100%;box-sizing:border-box}
 +      .pt-subws-group-list{display:flex;flex-direction:column;gap:2px;padding:2px 0 4px 10px;margin-left:0;min-width:0;max-width:100%;box-sizing:border-box}
-+      .pt-subws-work-k0{margin-bottom:-2px}
-+      .pt-subws-work-k0>div>button,.pt-subws-group-k0>div>button,.pt-subws-group-list .pt-subws-k0-wrap>div>button,.pt-subws-tool>div>button{padding-left:0!important;padding-right:4px!important;min-height:24px!important;font-size:13.5px!important}
-+      .pt-subws-work-k0>div>div,.pt-subws-group-k0>div>div,.pt-subws-tool>div>div{padding-left:0!important;margin-left:0!important}
++      .pt-subws-work-k0,.pt-subws-group-k0{margin:0}
 +      .pt-subws-group-list .pt-subws-tool-btn{padding-left:0!important;min-height:24px!important}
++      @layer theme {
++        .pt-subws-work-k0>div,.pt-subws-group-k0>div,.pt-subws-tool>div{border:0!important;background:transparent!important;box-shadow:none!important;border-radius:0!important;padding:0!important;margin:0!important}
++        .pt-subws-work-k0>div>button,.pt-subws-group-k0>div>button,.pt-subws-group-list .pt-subws-k0-wrap>div>button,.pt-subws-tool>div>button{display:inline-flex!important;align-items:center!important;padding:2px 6px 2px 0!important;min-height:24px!important;line-height:1.4!important;font-size:13px!important;border:0!important;background:transparent!important;box-shadow:none!important}
++        .pt-subws-work-k0>div>div,.pt-subws-group-k0>div>div,.pt-subws-tool>div>div{padding-left:0!important;margin-left:0!important}
++      }
        .pt-subws-group-err{margin-left:6px;padding:1px 6px;border-radius:9999px;font-size:11px;font-weight:var(--agy-fw-medium,500);background:color-mix(in srgb,var(--error) 14%,transparent);color:var(--error);flex:none}
        .pt-subws-group-btn{display:flex;align-items:center;gap:4px;width:100%;min-height:32px;padding:4px 8px;border:0;border-radius:8px;background:transparent;color:var(--muted-foreground);font:inherit;font-size:13.5px;text-align:left;cursor:pointer;transition:color 120ms ease,background-color 120ms ease;box-sizing:border-box}
        .pt-subws-group-btn:hover{color:var(--foreground);background:color-mix(in srgb,var(--foreground) 5%,transparent)}
-@@ -1004,13 +1010,18 @@
+@@ -1004,16 +1013,41 @@
        .pt-subws-tool[data-ok=false]{background:color-mix(in srgb,var(--error) 6%,transparent)}
        .pt-subws-tool-btn{display:flex;align-items:center;gap:7px;width:100%;min-height:28px;padding:3px 8px;border:0;border-radius:7px;background:transparent;color:var(--foreground);font:inherit;font-size:12px;text-align:left;cursor:pointer;transition:background-color 120ms ease;min-width:0;box-sizing:border-box}
        .pt-subws-tool-btn:hover{background:color-mix(in srgb,var(--foreground) 5%,transparent)}
@@ -673,7 +746,43 @@ index 152b485..593528b 100644
        .pt-ext-native-md-host,.pt-ext-native-md,.pt-subws-md{width:100%;min-width:0;max-width:100%;overflow-wrap:anywhere;word-break:break-word;box-sizing:border-box}
        .pt-ext-native-md{font-size:13.5px;line-height:1.55;color:var(--foreground)}
        .pt-ext-native-md>*,.pt-subws-md>*{min-width:0;max-width:100%}
-@@ -1037,7 +1048,7 @@
++      .pt-subws-md>:first-child{margin-top:0!important}
++      .pt-subws-md>:last-child{margin-bottom:0!important}
++      html[data-agy-compact] .pt-ext-native-md-host [data-markdown-root]{line-height:1.4;gap:0}
++      html[data-agy-compact] .pt-ext-native-md-host [data-markdown-root] :is(p,ul,ol,blockquote){margin-block:0}
++      html[data-agy-compact] .pt-ext-native-md-host [data-markdown-root] > :not(style) + :not(style){margin-block-start:8px}
++      html[data-agy-compact] .pt-ext-native-md-host [data-markdown-root] :is(h1,h2,h3,h4,h5,h6){line-height:1.4}
++      html[data-agy-compact] .pt-ext-native-md-host [data-markdown-root] li{margin-block:2px}
++      html[data-agy-compact] .pt-ext-native-md-host [data-markdown-root] :is(li,blockquote) > :not(style) + :not(style){margin-block-start:6px}
++      @layer theme {
++        .pt-ext-native-md-host [data-markdown-root] > :first-child,.pt-ext-native-md-host [data-markdown-root] > style + :not(style){margin-block-start:0!important}
++        .pt-ext-native-md-host [data-markdown-root] > :last-child{margin-block-end:0!important}
++        .pt-ext-native-md-host [data-markdown-root] hr{margin-block:14px!important}
++        .pt-ext-native-md-host [data-markdown-root] hr + :not(style){margin-block-start:0!important}
++        .pt-ext-native-md-host [data-markdown-root] :is(h1,h2){margin-block:18px 0!important}
++        .pt-ext-native-md-host [data-markdown-root] :is(h3,h4,h5,h6){margin-block:14px 0!important}
++        html[data-agy-compact] .pt-ext-native-md-host [data-markdown-root] :is(h1,h2,h3,h4,h5,h6){margin-block:12px 0!important}
++        html[data-agy-compact] .pt-ext-native-md-host [data-markdown-root] blockquote > :first-child{margin-block-start:0!important}
++        html[data-agy-compact] .pt-ext-native-md-host [data-markdown-root] hr{margin-block:12px!important}
++        html[data-agy-compact] .pt-ext-native-md-host [data-markdown-root] hr + :not(style){margin-block-start:0!important}
++      }
+       .pt-ext-native-md pre,.pt-ext-native-md table,.pt-subws-md pre{max-width:100%;overflow-x:auto;box-sizing:border-box}
+       .pt-ext-native-md a,.pt-ext-native-md code,.pt-subws-md a,.pt-subws-md code{overflow-wrap:anywhere;word-break:break-word}
+       .pt-ext-native-md pre code,.pt-subws-md pre code{white-space:pre;overflow-wrap:normal;word-break:normal}
+@@ -1028,7 +1062,11 @@
+       .pt-subws-md pre code{padding:0;background:transparent;font-size:12px;line-height:1.5;white-space:pre;overflow-wrap:normal;word-break:normal}
+       .pt-subws-md a{color:var(--primary);text-decoration:underline}
+       .pt-subws-md hr{border:0;border-top:1px solid var(--border);margin:4px 0}
+-      .pt-subws-files-card{border-radius:10px;border:1px solid color-mix(in srgb,var(--border) 88%,transparent);background:color-mix(in srgb,var(--secondary) 24%,var(--card));overflow:hidden;min-width:0;max-width:100%;box-sizing:border-box}
++      .pt-subws-files-card{margin-top:4px;border-radius:10px;border:1px solid color-mix(in srgb,var(--border) 88%,transparent);background:color-mix(in srgb,var(--secondary) 24%,var(--card));overflow:hidden;min-width:0;max-width:100%;box-sizing:border-box}
++      @layer theme {
++        .pt-subws-files-card>div{border:0!important;background:transparent!important;box-shadow:none!important;border-radius:0!important;margin:0!important}
++        .pt-subws-files-card>div>button{padding:8px 12px!important;min-height:36px!important;align-items:center!important;border:0!important;background:transparent!important;box-shadow:none!important}
++      }
+       .pt-subws-files-btn{display:flex;align-items:center;gap:8px;width:100%;height:36px;padding:0 12px;border:0;background:transparent;color:var(--foreground);font:inherit;font-size:12.5px;font-weight:var(--agy-fw-medium,500);cursor:pointer;text-align:left;transition:background-color 120ms ease;box-sizing:border-box}
+       .pt-subws-files-btn:hover{background:color-mix(in srgb,var(--foreground) 4%,transparent)}
+       .pt-diff-add{color:var(--success,#16a34a);font-variant-numeric:tabular-nums;font-weight:var(--agy-fw-medium,500)}
+@@ -1037,7 +1075,7 @@
        .pt-subws-file-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:5px 12px;font-size:12px;min-width:0}
        .pt-subws-file-path{font-family:var(--font-mono,monospace);font-size:11.5px;color:var(--foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
        .pt-subws-file-diff{display:inline-flex;align-items:center;gap:6px;flex:none;font-size:11.5px}
@@ -682,7 +791,17 @@ index 152b485..593528b 100644
        .pt-subws-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:64px 20px;text-align:center;color:var(--muted-foreground)}
        .pt-subws-composer-wrap,.pt-subws-composer-inner{max-width:680px;width:100%;margin:0 auto 12px;padding:0 20px;flex:none;box-sizing:border-box}
        .pt-subws-page[data-mode=docked] .pt-subws-composer-wrap,.pt-subws-page[data-mode=docked] .pt-subws-composer-inner{max-width:680px;padding:0 14px;margin-bottom:10px}
-@@ -2904,6 +2915,15 @@
+@@ -2553,6 +2591,9 @@
+       if(!cw)return null;
+       const usedTokens=Number(cw.usedTokens);
+       const maxTokens=Number(cw.maxTokens);
++      if(cw.usageSource==='unavailable'&&!(usedTokens>0)&&subagentTokenTotal(item?.usage)>0){
++        return {unknown:true,usedTokens:0,maxTokens:Number.isFinite(maxTokens)&&maxTokens>0?maxTokens:0,usedPercent:null,cachedTokens:0,newInputTokens:0,cacheHitPercent:null};
++      }
+       let usedPercent=cw.usedPercent!=null&&Number.isFinite(Number(cw.usedPercent))?Number(cw.usedPercent):NaN;
+       if(!Number.isFinite(usedPercent)&&Number.isFinite(usedTokens)&&Number.isFinite(maxTokens)&&maxTokens>0){
+         usedPercent=(usedTokens/maxTokens)*100;
+@@ -2901,6 +2942,15 @@
        if(k==='web_search'||k==='search_web'||k==='fetch_url')return 'web';
        return 'explore';
      };
@@ -698,7 +817,7 @@ index 152b485..593528b 100644
      const formatNativeElapsed=ms=>{
        const total=Math.max(0,Math.floor((Number(ms)||0)/1000));
        const hVal=Math.floor(total/3600);
-@@ -2912,11 +2932,9 @@
+@@ -2909,11 +2959,9 @@
        return hVal>0?`${hVal}h ${mVal}m ${sVal}s`:mVal>0?`${mVal}m ${sVal}s`:`${sVal}s`;
      };
      const renderNativeShimmerText=(label,shimmer)=>h('span',{
@@ -712,7 +831,7 @@ index 152b485..593528b 100644
      const formatSubagentToolGroupLabel=(calls,isRunning)=>{
        const list=Array.isArray(calls)?calls:[];
        if(!list.length)return isRunning?text('正在探索','Exploring'):text('探索记录','Explored');
-@@ -2987,6 +3005,12 @@
+@@ -2984,6 +3032,12 @@
        };
        for(let si=0;si<steps.length;si++){
          const step=steps[si];
@@ -725,7 +844,7 @@ index 152b485..593528b 100644
          const thinkText=String(step?.thinking||'').trim();
          const calls=Array.isArray(step?.toolCalls)?step.toolCalls:[];
          const stepText=String(step?.text||'').trim();
-@@ -3159,6 +3183,7 @@
+@@ -3156,6 +3210,7 @@
        const [permPopoverOpen,setPermPopoverOpen]=R.useState(false);
        const [permissionOverrides,setPermissionOverrides]=R.useState(()=>new Map());
        const [sidebarOpen,setSidebarOpen]=R.useState(true);
@@ -733,7 +852,7 @@ index 152b485..593528b 100644
        const [nowMs,setNowMs]=R.useState(()=>Date.now());
        const pageRef=R.useRef?R.useRef(null):R.useState(()=>({current:null}))[0];
        const feedRef=R.useRef?R.useRef(null):R.useState(()=>({current:null}))[0];
-@@ -3208,7 +3233,8 @@
+@@ -3205,7 +3260,8 @@
        const desiredPermIndex=Math.max(0,permOptions.findIndex(opt=>opt.value===desiredPermission));
        const activePermMeta=permOptions[Math.min(desiredPermIndex,allowedPermIndex)];
        const isSelectedRunning=activeIdSet.has(selectedId)&&isActiveRunningWorker(session);
@@ -743,7 +862,7 @@ index 152b485..593528b 100644
        const firstSessionId=String(allItems[0]?.sessionId||'');
        const renderDetailLoading=()=>h('div',{className:'pt-subws-live',role:'status','data-testid':'agy-subws-loading'},subLabel('正在加载对话记录…','Loading conversation…'));
  
-@@ -3266,7 +3292,12 @@
+@@ -3263,7 +3319,12 @@
                }else if(res?.code==='session-not-found'){
                  externalDetailCache.delete(reqId);
                }else return;
@@ -757,7 +876,7 @@ index 152b485..593528b 100644
              }catch{}
            })().finally(()=>pending.details.delete(reqId));
            pending.details.set(reqId,req);
-@@ -3322,13 +3353,35 @@
+@@ -3319,13 +3380,35 @@
        },[selectedId,scopedConvId]);
  
        R.useEffect(()=>{
@@ -796,7 +915,7 @@ index 152b485..593528b 100644
  
        R.useEffect(()=>{
          if(!isSelectedRunning)return;
-@@ -3483,11 +3536,40 @@
+@@ -3480,11 +3563,40 @@
          if(isDocked)env.selectAuxSubagent?.(next);
        };
  
@@ -838,7 +957,26 @@ index 152b485..593528b 100644
          setSending(true);
          setSendError('');
          setDraft('');
-@@ -3737,38 +3819,49 @@
+@@ -3582,7 +3694,8 @@
+         const usedHeadline=usedPctNum==null
+           ?(usedTok>0?n(usedTok):'-')
+           :text(`已使用 ${formatSubagentPct(usedPctNum)}`,`${formatSubagentPct(usedPctNum)} used`);
+-        const capacityRight=maxTok>0?`${n(usedTok)} / ${n(maxTok)}`:(usedTok>0?n(usedTok):'');
++        const unknownUsage=Boolean(sessionCw?.unknown);
++        const capacityRight=maxTok>0?`${unknownUsage?'-':n(usedTok)} / ${n(maxTok)}`:(usedTok>0?n(usedTok):'');
+         const usedColor=usedPctNum!=null&&usedPctNum>=95?'var(--error)':usedPctNum!=null&&usedPctNum>=80?'var(--warning)':'#2563eb';
+         const cachedTok=Math.max(0,Number(sessionCw?.cachedTokens)||0);
+         const newTok=Math.max(0,Number(sessionCw?.newInputTokens)||0);
+@@ -3591,7 +3704,7 @@
+         const newShare=stepInTotal>0?Math.max(0,100-cachedShare):0;
+         const stepCachePct=stepInTotal>0?`${cachedShare.toFixed(1)}%`:null;
+         const stepNewPct=stepInTotal>0?`${newShare.toFixed(1)}%`:null;
+-        const rows=[
++        const rows=unknownUsage?[]:[
+           {key:'used',label:text('消息','Messages'),tokens:usedTok,percent:usedPctNum,color:usedColor,isFree:false},
+           ...(maxTok>0?[{key:'free',label:text('剩余空间','Free space'),tokens:freeTok,percent:freePctNum,color:'var(--secondary)',isFree:true}]:[])
+         ];
+@@ -3733,38 +3846,49 @@
          const isFailed=!isRunning&&tc?.ok===false;
          const dataOk=isRunning?undefined:isFailed?'false':'true';
          const name=String(tc?.name||'tool');
@@ -905,7 +1043,7 @@ index 152b485..593528b 100644
          if(NativeK0){
            return h('div',{key:`tc-${toolKey}`,className:'pt-subws-tool','data-ok':dataOk,'data-testid':`agy-subws-tool-${toolKey}`},
              h(NativeK0,{
-@@ -3790,39 +3883,8 @@
+@@ -3786,39 +3910,8 @@
  
        const renderThinkingNode=seg=>{
          const thinkKey=seg.key;
@@ -947,7 +1085,7 @@ index 152b485..593528b 100644
        };
  
        const renderToolGroup=(seg,ti,turnStartedAt)=>{
-@@ -3838,13 +3900,9 @@
+@@ -3834,13 +3927,9 @@
              :renderToolCall(item.tc,ti,item.stepIndex,item.callIndex)));
          const buildTriggerContent=expanded=>h(R.Fragment,null,
            renderNativeShimmerText(groupLabel,Boolean(seg.isActive)&&!expanded),
@@ -962,7 +1100,7 @@ index 152b485..593528b 100644
              h(NativeK0,{
                defaultExpanded:Boolean(seg.isActive),
                isActive:Boolean(seg.isActive),
-@@ -3883,6 +3941,53 @@
+@@ -3879,6 +3968,53 @@
          const isTurnTerminal=['completed','failed','timeout','aborted','stale'].includes(turn?.status);
          const isTurnRunning=isLastTurn&&!isTurnTerminal&&isSelectedRunning;
          const segments=buildSubagentTurnSegments(steps,ti,isTurnRunning,showFinal);
@@ -1016,7 +1154,7 @@ index 152b485..593528b 100644
          return h('div',{key:turn?.id||`turn-${ti}`,className:'pt-subws-turn','data-testid':`agy-subws-turn-${ti}`},
            rawPrompt&&h('div',{className:'pt-ext-user-bubble-row'},
              h('div',{className:'pt-ext-user-bubble-frame','data-testid':`agy-subws-prompt-frame-${ti}`},
-@@ -3896,11 +4001,8 @@
+@@ -3892,11 +4028,8 @@
                        onClick:()=>setExpandedPrompts(prev=>({...prev,[promptKey]:!prev[promptKey]}))
                      },promptOpen?text('收起','Collapse'):text('展开','Expand')))
                  :h('div',{className:'pt-ext-user-bubble-inner','data-testid':`agy-subws-prompt-${ti}`},rawPrompt))),
@@ -1030,7 +1168,7 @@ index 152b485..593528b 100644
            showFinal&&h(NativeSubagentMarkdown,{markdown:finalText,className:'pt-subws-md',testId:`agy-subws-final-${ti}`}),
            turn?.error&&h('div',{className:'pt-proxy-feedback','data-tone':'error',role:'alert','data-testid':`agy-subws-turn-error-${ti}`},String(turn.error)),
            renderChangedFilesCard(turn?.touchedFiles,String(ti)));
-@@ -4058,6 +4160,21 @@
+@@ -4054,6 +4187,21 @@
            h('div',{className:'pt-subws-head-left','data-testid':'agy-ext-subagent-title'},
              h('h1',{className:'pt-subws-title','data-testid':'agy-subws-title','data-pt-tip':roleTitle,'data-pt-tip-place':'bottom'},roleTitle)),
            h('div',{className:'pt-subws-head-right'},
@@ -1052,7 +1190,7 @@ index 152b485..593528b 100644
              h(Uy,{
                variant:'ghost',
                size:'sm',
-@@ -4134,8 +4251,8 @@
+@@ -4130,8 +4278,8 @@
                        sessionFiles.length>0&&renderChangedFilesCard(sessionFiles,'session'),
                        isLoadingDetail
                          ?renderDetailLoading()
@@ -1063,7 +1201,7 @@ index 152b485..593528b 100644
              h('div',{className:'pt-subws-composer-wrap pt-subws-composer-inner'},
                h('div',{className:'pt-subws-composer'},
                  clearState.error&&h('div',{className:'pt-proxy-feedback','data-tone':'error',role:'alert','data-testid':'agy-subws-clear-error'},clearState.error),
-@@ -4156,9 +4273,13 @@
+@@ -4152,9 +4300,13 @@
                    className:'pt-subws-input',
                    rows:1,
                    value:draft,
@@ -1080,7 +1218,7 @@ index 152b485..593528b 100644
                    'data-testid':'agy-ext-subagent-input',
                    onChange:e=>{
                      setDraft(e?.target?.value??'');
-@@ -4198,17 +4319,29 @@
+@@ -4194,17 +4346,29 @@
                        onClick:()=>{void handleCopyResume();}
                      },icon(copiedResume?'check':'terminal',15,{'aria-hidden':true})),
                      isSelectedRunning
@@ -1121,7 +1259,7 @@ index 152b485..593528b 100644
                        :h(Uy,{
                            variant:'primary',
                            size:'icon',
-@@ -4281,7 +4414,93 @@
+@@ -4277,7 +4441,93 @@
                  active:String(item?.sessionId||'')===selectedId,
                  testIdPrefix:'agy-subws-side-row',
                  onClick:selectSession
@@ -1216,7 +1354,7 @@ index 152b485..593528b 100644
      }
      function AuxSubagentTab({sessionId=''}){
        useData();
-@@ -10033,6 +10252,41 @@
+@@ -10029,6 +10279,41 @@
        };
  
        const trustedAdapters=Array.isArray(options?.trustedCompanionAdapters)?options.trustedCompanionAdapters:[];
@@ -1258,7 +1396,7 @@ index 152b485..593528b 100644
        const toggleAdapterTrust=(mod,checked)=>{
          const next=checked
            ?[...new Set([...trustedAdapters,mod.id])]
-@@ -10072,6 +10326,23 @@
+@@ -10068,6 +10353,23 @@
              h('a',{href:mod.repoUrl,target:'_blank',rel:'noopener noreferrer','data-testid':`agy-mod-open-${mod.id}`,className:'pt-mod-link'},
                icon('open_in_new',13,{'aria-hidden':true}),
                h('span',null,text('打开仓库','Open repo'))))),
@@ -1451,3 +1589,168 @@ index 3161b7a..0088c48 100644
        } else {
          return {
            isError: true,
+diff --git a/tests/accounts.test.mjs b/tests/accounts.test.mjs
+index d368afc..dacfcfd 100644
+--- a/tests/accounts.test.mjs
++++ b/tests/accounts.test.mjs
+@@ -4545,6 +4545,45 @@ test('v2.18.0 UI: 4-protocol Providers, minimal 3-control Subagents Settings, na
+   assert.match(panelsSrc, /\.pt-provider-modal\{max-width:520px/);
+ });
+ 
++test('Issue #871: a subagent without a measured context size shows neither 0% nor 100%', () => {
++  const worker = (sessionId, usage) => ({
++    sessionId,
++    role: 'Codex run',
++    status: 'completed',
++    backend: 'codex',
++    model: 'gpt-6.3-astra',
++    permission: 'read-only',
++    contextWindow: { usedTokens: 0, maxTokens: 1_000_000, usedPercent: 0, cachedTokens: 0, newInputTokens: 0, cacheHitPercent: 0, usageSource: 'unavailable' },
++    usage,
++    turns: []
++  });
++  const finished = worker('sub_unknown_1', { inputTokens: 4_220_000, cachedInputTokens: 3_970_000, outputTokens: 0, totalTokens: 4_220_000 });
++  const fresh = worker('sub_fresh_1', { inputTokens: 0, outputTokens: 0, totalTokens: 0 });
++  const status = { ok: true, active: [], recent: [finished, fresh] };
++  const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
++    externalWorkers: () => status,
++    externalWorkerDetail: id => status.recent.find(item => item.sessionId === id) || null,
++    getExternalWorkerStatus: async () => status
++  });
++
++  const overview = ui.renderOverviewExternalWorkers();
++  assert.equal(ui.find(overview, 'agy-external-worker-row-ctx-sub_unknown_1'), null);
++  assert.equal(ui.collectText(ui.find(overview, 'agy-external-worker-row-tok-sub_unknown_1')).trim(), '4.22M');
++  assert.equal(ui.collectText(ui.find(overview, 'agy-external-worker-row-ctx-sub_fresh_1')).trim(), '0%');
++
++  let tree = ui.renderSubagentWorkspace({ initialSessionId: 'sub_unknown_1' });
++  const trigger = ui.find(tree, 'agy-ext-subagent-ctx-trigger');
++  assert.equal(ui.collectText(trigger).trim(), '4.22M');
++  assert.equal(trigger.props.style.color, 'var(--muted-foreground)');
++  trigger.props.onClick();
++  tree = ui.renderSubagentWorkspace({ initialSessionId: 'sub_unknown_1' });
++  const popover = ui.collectText(ui.find(tree, 'agy-ext-subagent-ctx-popover'));
++  assert.ok(popover.includes('- / 1M'), popover);
++  assert.ok(popover.includes('累计输入'));
++  assert.equal(popover.includes('%'), false, popover);
++  assert.equal(popover.includes('剩余空间'), false);
++});
++
+ test('Powertools Subagents Context Ring, Context/Speed popovers, Codex terminal resume copy, and dynamic Codex catalog + per-model effort UI', async () => {
+   const changes = [];
+   const clipboardWrites = [];
+diff --git a/tests/codex-bridge.test.mjs b/tests/codex-bridge.test.mjs
+index c9e502f..b81f45c 100644
+--- a/tests/codex-bridge.test.mjs
++++ b/tests/codex-bridge.test.mjs
+@@ -1183,8 +1183,8 @@ test('runCodexExec streams JSONL events for new and resume runs, preserves exact
+     assert.equal(res1.resumeCommand, 'codex resume thr_abc12345');
+     assert.equal(res1.text, 'Initial turn complete.');
+     assert.equal(res1.contextWindow, 500000);
+-    assert.equal(res1.lastInputTokens, 116500);
+-    assert.equal(res1.lastCachedTokens, 58250);
++    assert.equal(res1.lastInputTokens, 0);
++    assert.equal(res1.lastCachedTokens, 0);
+     assert.equal(res1.usage.inputTokens, 116500);
+     assert.equal(res1.usage.cachedInputTokens, 58250);
+     assert.equal(res1.usage.outputTokens, 279);
+@@ -2041,6 +2041,66 @@ test('service_tier validation, model catalog discovery, and runCodexExec arg for
+   assert.equal(seenArgv.length, 3);
+ });
+ 
++test('Issue #871: cumulative Codex turn usage is not reported as the context size', async t => {
++  const tmp = makeTempDir('agy-codex-871-');
++  t.after(() => tmp.clean());
++  const run = (events, options = {}) => runCodexExec({
++    binPath: '/usr/local/bin/codex',
++    prompt: 'x',
++    cwd: tmp.dir,
++    home: tmp.dir,
++    codexHome: join(tmp.dir, '.codex'),
++    ephemeral: true,
++    ...options,
++    spawnFn: () => {
++      const child = new EventEmitter();
++      child.stdout = new PassThrough();
++      child.stderr = new PassThrough();
++      child.stdin = new PassThrough();
++      child.exitCode = null;
++      child.kill = () => {};
++      child.stdin.end = (_d, _e, cb) => {
++        if (typeof cb === 'function') cb(null);
++        setImmediate(() => {
++          child.stdout.end(events.map(event => JSON.stringify(event)).join('\n') + '\n');
++          child.exitCode = 0;
++          child.emit('close', 0);
++        });
++      };
++      return child;
++    }
++  });
++  const message = { type: 'item.completed', item: { type: 'agent_message', text: 'done' } };
++  const completed = (input, cached) => ({ type: 'turn.completed', usage: { input_tokens: input, cached_input_tokens: cached, output_tokens: 10 } });
++  const command = { type: 'item.completed', item: { id: 'c1', type: 'command_execution', command: 'ls', exit_code: 0 } };
++
++  const multi = await run([command, message, completed(4_224_882, 3_970_000)]);
++  assert.equal(multi.usage.inputTokens, 4_224_882);
++  assert.equal(multi.lastInputTokens, 0);
++  assert.equal(multi.lastCachedTokens, 0);
++  assert.equal(multi.codexContextWindow, null);
++
++  // A tool that never completed, or an edit without listed files, still means several requests.
++  assert.equal((await run([{ type: 'item.started', item: { id: 'c1', type: 'command_execution' } }, message, completed(900, 0)])).lastInputTokens, 0);
++  assert.equal((await run([{ type: 'item.completed', item: { type: 'file_change', changes: [] } }, message, completed(900, 0)])).lastInputTokens, 0);
++
++  const single = await run([{ type: 'item.completed', item: { type: 'reasoning', text: 'hm' } }, message, completed(12_000, 2_000)]);
++  assert.equal(single.lastInputTokens, 12_000);
++  assert.equal(single.lastCachedTokens, 2_000);
++
++  // After a resume the reported usage also contains the earlier turns.
++  assert.equal((await run([message, completed(50_000, 0)], { ephemeral: false, sessionId: 'thr_resume_871' })).lastInputTokens, 0);
++
++  const measured = await run([
++    command,
++    { type: 'token_count', info: { last_token_usage: { input_tokens: 180_000 }, total_token_usage: { input_tokens: 4_224_882 }, model_context_window: 1_000_000 } },
++    message,
++    completed(4_224_882, 0)
++  ]);
++  assert.equal(measured.codexContextWindow.usedTokens, 180_000);
++  assert.equal(measured.codexContextWindow.usedPercent, 18);
++});
++
+ test('Issue #307: runCodexExec forwards --image and --ephemeral, disables rollout/resumeCommand when ephemeral, and rejects invalid inputs', async t => {
+   const tmp = makeTempDir('agy-codex-307-');
+   t.after(() => tmp.clean());
+diff --git a/tests/external-agent.test.mjs b/tests/external-agent.test.mjs
+index ce694b4..aac619e 100644
+--- a/tests/external-agent.test.mjs
++++ b/tests/external-agent.test.mjs
+@@ -1566,14 +1566,14 @@ test('Codex worker and ask use live rollout contextWindow (overriding 500k defau
+         defaultContextWindow: 500000,
+         models: []
+       }),
+-      runCodexExecFn: async () => ({
++      runCodexExecFn: async ({ prompt }) => ({
+         ok: true,
+         threadId: 'thr_norollout_1',
+         resumeCommand: 'codex resume thr_norollout_1',
+         text: 'Done',
+         steps: [],
+         usage: { inputTokens: 300000, cachedInputTokens: 200000, outputTokens: 100, totalTokens: 300100 },
+-        lastInputTokens: 50000,
++        lastInputTokens: prompt === 'Several steps' ? 0 : 50000,
+         lastCachedTokens: 0,
+         contextWindow: null,
+         codexContextWindow: null,
+@@ -1601,6 +1601,11 @@ test('Codex worker and ask use live rollout contextWindow (overriding 500k defau
+       limitKind: 'total',
+       usageSource: 'measured'
+     });
++
++    const askSeveralSteps = await noRolloutService.ask({ target: 'codex::cpa/GPT-6.2-Astra', prompt: 'Several steps' });
++    assert.equal(askSeveralSteps.usage.inputTokens, 300000);
++    assert.equal(askSeveralSteps.contextWindow.usedTokens, 0);
++    assert.equal(askSeveralSteps.contextWindow.usageSource, 'unavailable');
+   } finally {
+     tmp.clean();
+   }
