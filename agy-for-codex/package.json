@@ -1,6 +1,6 @@
 {
   "name": "agy-for-codex",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Cross-platform Gemini (Antigravity ACP) subagent bridge & native-integrated UI for OpenAI Codex Desktop.",
   "license": "MIT",
   "repository": {

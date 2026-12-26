@@ -1,6 +1,6 @@
 {
   "name": "agy-codex-bridge",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "private": true,
   "description": "Bidirectional native bridge between Google Antigravity (Gemini) and OpenAI Codex Desktop.",
   "engines": {

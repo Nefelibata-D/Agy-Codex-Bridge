@@ -495,7 +495,7 @@ process.stdin.on('data', async (chunk) => {
           result: {
             protocolVersion: params?.protocolVersion || '2024-11-05',
             capabilities: { tools: {} },
-            serverInfo: { name: 'agy-for-codex', version: '1.0.4' },
+            serverInfo: { name: 'agy-for-codex', version: '1.0.5' },
             instructions: MCP_INSTRUCTIONS
           }
         });
