@@ -16,7 +16,13 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BRIDGE_ROOT = path.resolve(__dirname, "..");
-const PT_DIR = path.join(BRIDGE_ROOT, "agy-powertools");
+const LOCAL_PT_DIR = path.join(BRIDGE_ROOT, "agy-powertools");
+const MONOREPO_PT_DIR = path.resolve(BRIDGE_ROOT, "..", "agy-powertools");
+const PT_DIR = fs.existsSync(path.join(LOCAL_PT_DIR, ".git"))
+  ? LOCAL_PT_DIR
+  : fs.existsSync(path.join(MONOREPO_PT_DIR, ".git"))
+    ? MONOREPO_PT_DIR
+    : LOCAL_PT_DIR;
 const PATCH_FILE = path.join(BRIDGE_ROOT, "patches", "agy-powertools.patch");
 const UPSTREAM_REPO = "https://github.com/WhiteBr1ck/agy-powertools.git";
 const PATCH_BRANCH = "codex-bridge-patch";

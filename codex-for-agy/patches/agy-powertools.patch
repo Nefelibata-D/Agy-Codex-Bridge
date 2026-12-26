@@ -158,7 +158,7 @@ index 1e9232d..2202ba3 100644
        permissions: Array.isArray(adapter.capabilities?.permissions) ? [...adapter.capabilities.permissions] : ['read-only']
      }
 diff --git a/lib/external-agent.mjs b/lib/external-agent.mjs
-index c1742df..c87c667 100644
+index e8cb667..55f0095 100644
 --- a/lib/external-agent.mjs
 +++ b/lib/external-agent.mjs
 @@ -1,6 +1,7 @@
@@ -210,7 +210,7 @@ index c1742df..c87c667 100644
    const healthMap = new Map();
  
    function getHealthEntry(key) {
-@@ -5456,9 +5463,13 @@ export function createExternalAgentService({
+@@ -5457,9 +5464,13 @@ export function createExternalAgentService({
        ...(ephemeral ? { ephemeral: true, resumable: false } : (!adapter.capabilities?.resume ? { resumable: false } : {})),
        maxSteps: 0,
        startedAt: resumeSession?.startedAt || turnStartedAt,
@@ -224,7 +224,7 @@ index c1742df..c87c667 100644
      function persist(status, phase, snapshot = {}, error = '') {
        const ts = now();
        const finishedAt = status === 'running' ? null : ts;
-@@ -5533,12 +5544,39 @@ export function createExternalAgentService({
+@@ -5534,12 +5545,39 @@ export function createExternalAgentService({
          resumeCommand: ephemeral ? '' : (snapshot.resumeCommand || record.resumeCommand || ''),
          turns: ephemeral ? [] : record.turns
        });
@@ -265,7 +265,7 @@ index c1742df..c87c667 100644
      try {
        const result = await runCompanionAdapterExecFn({
          adapter,
-@@ -5555,8 +5593,34 @@ export function createExternalAgentService({
+@@ -5556,8 +5594,34 @@ export function createExternalAgentService({
          env,
          now,
          signal,
@@ -300,7 +300,7 @@ index c1742df..c87c667 100644
        persist('completed', 'completed', result);
        return {
          ...record,
-@@ -5565,6 +5629,8 @@ export function createExternalAgentService({
+@@ -5566,6 +5630,8 @@ export function createExternalAgentService({
          durationMs: turnDurationMs
        };
      } catch (err) {
@@ -309,7 +309,7 @@ index c1742df..c87c667 100644
        const status = isAbortError(err) ? 'aborted' : (isTimeoutError(err) ? 'timeout' : 'failed');
        persist(status, status === 'aborted' ? status : 'failed', {}, err.message);
        throw err;
-@@ -6515,6 +6581,16 @@ export function createExternalAgentService({
+@@ -6516,6 +6582,16 @@ export function createExternalAgentService({
      if (!isValidSessionId(cleanId)) {
        return { ok: false, code: 'invalid-session-id', error: 'Invalid sessionId format' };
      }
@@ -326,7 +326,7 @@ index c1742df..c87c667 100644
      let raw = readSessionRecord(dataDir, cleanId);
      if (!raw) {
        return { ok: false, code: 'session-not-found', error: `Worker session not found: ${cleanId}` };
-@@ -6536,6 +6612,25 @@ export function createExternalAgentService({
+@@ -6537,6 +6613,25 @@ export function createExternalAgentService({
      };
    }
  
@@ -352,7 +352,7 @@ index c1742df..c87c667 100644
    function clearRecentWorkers({ conversationId = '', unattributedOnly = false } = {}) {
      const snap = readReconciledLiveStatusSnapshot({ includeAllRecent: true });
      const onlyUnattributed = Boolean(unattributedOnly);
-@@ -6557,11 +6652,15 @@ export function createExternalAgentService({
+@@ -6558,11 +6653,15 @@ export function createExternalAgentService({
            if (!name.endsWith('.json')) continue;
            const sid = name.slice(0, -5);
            if (activeIds.has(sid)) continue;
@@ -369,7 +369,7 @@ index c1742df..c87c667 100644
            } catch {}
          }
        } catch {}
-@@ -6578,7 +6677,7 @@ export function createExternalAgentService({
+@@ -6579,7 +6678,7 @@ export function createExternalAgentService({
      };
    }
  
@@ -378,7 +378,7 @@ index c1742df..c87c667 100644
      const cleanId = typeof sessionId === 'string' ? sessionId.trim() : '';
      if (!isValidSessionId(cleanId)) {
        return { ok: false, code: 'invalid-session-id', error: 'Invalid sessionId format' };
-@@ -6600,13 +6699,22 @@ export function createExternalAgentService({
+@@ -6601,13 +6700,22 @@ export function createExternalAgentService({
  
      let removedFile = false;
      const fp = sessionFilePath(dataDir, cleanId);
@@ -401,7 +401,7 @@ index c1742df..c87c667 100644
  
      return {
        ok: true,
-@@ -6617,6 +6725,50 @@ export function createExternalAgentService({
+@@ -6618,6 +6726,50 @@ export function createExternalAgentService({
      };
    }
  
@@ -452,7 +452,7 @@ index c1742df..c87c667 100644
    function abortWorker({ sessionId } = {}) {
      const cleanId = typeof sessionId === 'string' ? sessionId.trim() : '';
      if (!isValidSessionId(cleanId)) {
-@@ -6710,6 +6862,7 @@ export function createExternalAgentService({
+@@ -6711,6 +6863,7 @@ export function createExternalAgentService({
      getSessionDetail,
      clearRecentWorkers,
      deleteSession,
@@ -461,7 +461,7 @@ index c1742df..c87c667 100644
      markSessionError
    };
 diff --git a/lib/native-host.mjs b/lib/native-host.mjs
-index d55023b..da23f86 100644
+index 7a41fe4..3197ea2 100644
 --- a/lib/native-host.mjs
 +++ b/lib/native-host.mjs
 @@ -1,7 +1,7 @@
@@ -543,7 +543,7 @@ index d55023b..da23f86 100644
          else if (request.method === 'external.workers.clear') {
            const conversationId = typeof request.conversationId === 'string' ? request.conversationId.trim() : '';
            const unattributedOnly = Boolean(request.unattributedOnly);
-@@ -3482,8 +3536,9 @@ export function startNativeIntegration({ parseSessionData = defaultParseSessionD
+@@ -3482,10 +3536,57 @@ export function startNativeIntegration({ parseSessionData = defaultParseSessionD
          }
          else if (request.method === 'external.workers.delete') {
            const sessionId = typeof request.sessionId === 'string' ? request.sessionId.trim() : '';
@@ -553,8 +553,56 @@ index d55023b..da23f86 100644
 +            ? externalAgent.deleteSession({ sessionId, cascade })
              : { ok: false, code: 'unsupported', error: 'deleteSession is unavailable' };
          }
++        else if (request.method === 'codexBridge.updateCheck' || request.method === 'codexBridge.updateApply') {
++          const isApply = request.method === 'codexBridge.updateApply';
++          const findSelfUpdateScript = () => {
++            try {
++              const forkPath = join(dataDir, 'local-fork.json');
++              if (existsSync(forkPath)) {
++                const forkCfg = JSON.parse(readFileSync(forkPath, 'utf8'));
++                if (typeof forkCfg?.updaterScript === 'string' && forkCfg.updaterScript.trim()) {
++                  const candidate = join(dirname(forkCfg.updaterScript.trim()), 'self-update.mjs');
++                  if (existsSync(candidate)) return candidate;
++                }
++              }
++            } catch {}
++            const pluginCandidate = join(resolvedHome, '.gemini', 'config', 'plugins', 'agy-powertools-mods-codex-appserver', 'scripts', 'self-update.mjs');
++            return existsSync(pluginCandidate) ? pluginCandidate : '';
++          };
++          const scriptPath = findSelfUpdateScript();
++          if (!scriptPath) {
++            reply = { ok: false, error: 'self-update.mjs not found' };
++          } else {
++            const args = isApply
++              ? [scriptPath, '--self-only', '--json', '--home', resolvedHome]
++              : [scriptPath, '--check', '--json', '--home', resolvedHome];
++            reply = await new Promise(resolveUpd => {
++              const child = spawn(process.execPath, args, {
++                cwd: dirname(scriptPath),
++                windowsHide: true,
++                stdio: ['ignore', 'pipe', 'pipe']
++              });
++              let out = '';
++              let errOut = '';
++              child.stdout?.on('data', chunk => { out += chunk.toString('utf8'); });
++              child.stderr?.on('data', chunk => { errOut += chunk.toString('utf8'); });
++              child.once('error', err => resolveUpd({ ok: false, error: err?.message || String(err) }));
++              child.once('close', code => {
++                const line = out.trim().split(/\r?\n/).filter(Boolean).pop() || '';
++                try {
++                  const parsed = JSON.parse(line);
++                  resolveUpd(parsed && typeof parsed === 'object' ? parsed : { ok: code === 0 });
++                } catch {
++                  resolveUpd(code === 0 ? { ok: true } : { ok: false, error: (errOut || out || `exit ${code}`).trim().slice(0, 300) });
++                }
++              });
++            });
++          }
++        }
          else if (request.method === 'beta.aiListModels') {
-@@ -4361,6 +4416,9 @@ export function startNativeIntegration({ parseSessionData = defaultParseSessionD
+           const resolved = resolveProviderEndpoint(request);
+           if (!resolved.ok) {
+@@ -4361,6 +4462,9 @@ export function startNativeIntegration({ parseSessionData = defaultParseSessionD
      try { thinkingTranslator.flushCache?.(); } catch {}
      try { quota.flush?.(); } catch {}
      for (const tracker of sshQuotaTrackers.values()) { try { tracker.flush?.(); } catch {} }
@@ -565,7 +613,7 @@ index d55023b..da23f86 100644
        if (!sends.length) return Promise.resolve();
        let cleanupTimer;
 diff --git a/lib/native-panels.js b/lib/native-panels.js
-index f164678..70e899c 100644
+index 152b485..593528b 100644
 --- a/lib/native-panels.js
 +++ b/lib/native-panels.js
 @@ -268,6 +268,8 @@
@@ -634,7 +682,7 @@ index f164678..70e899c 100644
        .pt-subws-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:64px 20px;text-align:center;color:var(--muted-foreground)}
        .pt-subws-composer-wrap,.pt-subws-composer-inner{max-width:680px;width:100%;margin:0 auto 12px;padding:0 20px;flex:none;box-sizing:border-box}
        .pt-subws-page[data-mode=docked] .pt-subws-composer-wrap,.pt-subws-page[data-mode=docked] .pt-subws-composer-inner{max-width:680px;padding:0 14px;margin-bottom:10px}
-@@ -2901,6 +2912,15 @@
+@@ -2904,6 +2915,15 @@
        if(k==='web_search'||k==='search_web'||k==='fetch_url')return 'web';
        return 'explore';
      };
@@ -650,7 +698,7 @@ index f164678..70e899c 100644
      const formatNativeElapsed=ms=>{
        const total=Math.max(0,Math.floor((Number(ms)||0)/1000));
        const hVal=Math.floor(total/3600);
-@@ -2909,11 +2929,9 @@
+@@ -2912,11 +2932,9 @@
        return hVal>0?`${hVal}h ${mVal}m ${sVal}s`:mVal>0?`${mVal}m ${sVal}s`:`${sVal}s`;
      };
      const renderNativeShimmerText=(label,shimmer)=>h('span',{
@@ -664,7 +712,7 @@ index f164678..70e899c 100644
      const formatSubagentToolGroupLabel=(calls,isRunning)=>{
        const list=Array.isArray(calls)?calls:[];
        if(!list.length)return isRunning?text('正在探索','Exploring'):text('探索记录','Explored');
-@@ -2984,6 +3002,12 @@
+@@ -2987,6 +3005,12 @@
        };
        for(let si=0;si<steps.length;si++){
          const step=steps[si];
@@ -677,7 +725,7 @@ index f164678..70e899c 100644
          const thinkText=String(step?.thinking||'').trim();
          const calls=Array.isArray(step?.toolCalls)?step.toolCalls:[];
          const stepText=String(step?.text||'').trim();
-@@ -3156,6 +3180,7 @@
+@@ -3159,6 +3183,7 @@
        const [permPopoverOpen,setPermPopoverOpen]=R.useState(false);
        const [permissionOverrides,setPermissionOverrides]=R.useState(()=>new Map());
        const [sidebarOpen,setSidebarOpen]=R.useState(true);
@@ -685,7 +733,7 @@ index f164678..70e899c 100644
        const [nowMs,setNowMs]=R.useState(()=>Date.now());
        const pageRef=R.useRef?R.useRef(null):R.useState(()=>({current:null}))[0];
        const feedRef=R.useRef?R.useRef(null):R.useState(()=>({current:null}))[0];
-@@ -3205,7 +3230,8 @@
+@@ -3208,7 +3233,8 @@
        const desiredPermIndex=Math.max(0,permOptions.findIndex(opt=>opt.value===desiredPermission));
        const activePermMeta=permOptions[Math.min(desiredPermIndex,allowedPermIndex)];
        const isSelectedRunning=activeIdSet.has(selectedId)&&isActiveRunningWorker(session);
@@ -695,7 +743,7 @@ index f164678..70e899c 100644
        const firstSessionId=String(allItems[0]?.sessionId||'');
        const renderDetailLoading=()=>h('div',{className:'pt-subws-live',role:'status','data-testid':'agy-subws-loading'},subLabel('正在加载对话记录…','Loading conversation…'));
  
-@@ -3263,7 +3289,12 @@
+@@ -3266,7 +3292,12 @@
                }else if(res?.code==='session-not-found'){
                  externalDetailCache.delete(reqId);
                }else return;
@@ -709,7 +757,7 @@ index f164678..70e899c 100644
              }catch{}
            })().finally(()=>pending.details.delete(reqId));
            pending.details.set(reqId,req);
-@@ -3319,13 +3350,35 @@
+@@ -3322,13 +3353,35 @@
        },[selectedId,scopedConvId]);
  
        R.useEffect(()=>{
@@ -748,7 +796,7 @@ index f164678..70e899c 100644
  
        R.useEffect(()=>{
          if(!isSelectedRunning)return;
-@@ -3480,11 +3533,40 @@
+@@ -3483,11 +3536,40 @@
          if(isDocked)env.selectAuxSubagent?.(next);
        };
  
@@ -790,7 +838,7 @@ index f164678..70e899c 100644
          setSending(true);
          setSendError('');
          setDraft('');
-@@ -3733,38 +3815,49 @@
+@@ -3737,38 +3819,49 @@
          const isFailed=!isRunning&&tc?.ok===false;
          const dataOk=isRunning?undefined:isFailed?'false':'true';
          const name=String(tc?.name||'tool');
@@ -857,7 +905,7 @@ index f164678..70e899c 100644
          if(NativeK0){
            return h('div',{key:`tc-${toolKey}`,className:'pt-subws-tool','data-ok':dataOk,'data-testid':`agy-subws-tool-${toolKey}`},
              h(NativeK0,{
-@@ -3786,39 +3879,8 @@
+@@ -3790,39 +3883,8 @@
  
        const renderThinkingNode=seg=>{
          const thinkKey=seg.key;
@@ -899,7 +947,7 @@ index f164678..70e899c 100644
        };
  
        const renderToolGroup=(seg,ti,turnStartedAt)=>{
-@@ -3834,13 +3896,9 @@
+@@ -3838,13 +3900,9 @@
              :renderToolCall(item.tc,ti,item.stepIndex,item.callIndex)));
          const buildTriggerContent=expanded=>h(R.Fragment,null,
            renderNativeShimmerText(groupLabel,Boolean(seg.isActive)&&!expanded),
@@ -914,7 +962,7 @@ index f164678..70e899c 100644
              h(NativeK0,{
                defaultExpanded:Boolean(seg.isActive),
                isActive:Boolean(seg.isActive),
-@@ -3879,6 +3937,53 @@
+@@ -3883,6 +3941,53 @@
          const isTurnTerminal=['completed','failed','timeout','aborted','stale'].includes(turn?.status);
          const isTurnRunning=isLastTurn&&!isTurnTerminal&&isSelectedRunning;
          const segments=buildSubagentTurnSegments(steps,ti,isTurnRunning,showFinal);
@@ -968,7 +1016,7 @@ index f164678..70e899c 100644
          return h('div',{key:turn?.id||`turn-${ti}`,className:'pt-subws-turn','data-testid':`agy-subws-turn-${ti}`},
            rawPrompt&&h('div',{className:'pt-ext-user-bubble-row'},
              h('div',{className:'pt-ext-user-bubble-frame','data-testid':`agy-subws-prompt-frame-${ti}`},
-@@ -3892,11 +3997,8 @@
+@@ -3896,11 +4001,8 @@
                        onClick:()=>setExpandedPrompts(prev=>({...prev,[promptKey]:!prev[promptKey]}))
                      },promptOpen?text('收起','Collapse'):text('展开','Expand')))
                  :h('div',{className:'pt-ext-user-bubble-inner','data-testid':`agy-subws-prompt-${ti}`},rawPrompt))),
@@ -982,7 +1030,7 @@ index f164678..70e899c 100644
            showFinal&&h(NativeSubagentMarkdown,{markdown:finalText,className:'pt-subws-md',testId:`agy-subws-final-${ti}`}),
            turn?.error&&h('div',{className:'pt-proxy-feedback','data-tone':'error',role:'alert','data-testid':`agy-subws-turn-error-${ti}`},String(turn.error)),
            renderChangedFilesCard(turn?.touchedFiles,String(ti)));
-@@ -4054,6 +4156,21 @@
+@@ -4058,6 +4160,21 @@
            h('div',{className:'pt-subws-head-left','data-testid':'agy-ext-subagent-title'},
              h('h1',{className:'pt-subws-title','data-testid':'agy-subws-title','data-pt-tip':roleTitle,'data-pt-tip-place':'bottom'},roleTitle)),
            h('div',{className:'pt-subws-head-right'},
@@ -1004,7 +1052,7 @@ index f164678..70e899c 100644
              h(Uy,{
                variant:'ghost',
                size:'sm',
-@@ -4130,8 +4247,8 @@
+@@ -4134,8 +4251,8 @@
                        sessionFiles.length>0&&renderChangedFilesCard(sessionFiles,'session'),
                        isLoadingDetail
                          ?renderDetailLoading()
@@ -1015,7 +1063,7 @@ index f164678..70e899c 100644
              h('div',{className:'pt-subws-composer-wrap pt-subws-composer-inner'},
                h('div',{className:'pt-subws-composer'},
                  clearState.error&&h('div',{className:'pt-proxy-feedback','data-tone':'error',role:'alert','data-testid':'agy-subws-clear-error'},clearState.error),
-@@ -4152,9 +4269,13 @@
+@@ -4156,9 +4273,13 @@
                    className:'pt-subws-input',
                    rows:1,
                    value:draft,
@@ -1032,7 +1080,7 @@ index f164678..70e899c 100644
                    'data-testid':'agy-ext-subagent-input',
                    onChange:e=>{
                      setDraft(e?.target?.value??'');
-@@ -4194,17 +4315,29 @@
+@@ -4198,17 +4319,29 @@
                        onClick:()=>{void handleCopyResume();}
                      },icon(copiedResume?'check':'terminal',15,{'aria-hidden':true})),
                      isSelectedRunning
@@ -1073,7 +1121,7 @@ index f164678..70e899c 100644
                        :h(Uy,{
                            variant:'primary',
                            size:'icon',
-@@ -4277,7 +4410,93 @@
+@@ -4281,7 +4414,93 @@
                  active:String(item?.sessionId||'')===selectedId,
                  testIdPrefix:'agy-subws-side-row',
                  onClick:selectSession
@@ -1168,11 +1216,86 @@ index f164678..70e899c 100644
      }
      function AuxSubagentTab({sessionId=''}){
        useData();
+@@ -10033,6 +10252,41 @@
+       };
+ 
+       const trustedAdapters=Array.isArray(options?.trustedCompanionAdapters)?options.trustedCompanionAdapters:[];
++      const [bridgeUpd,setBridgeUpd]=R.useState({busy:false,applying:false,checked:false,hasUpdate:false,currentVersion:'',latestVersion:'',updated:false,error:''});
++      const handleCheckBridgeUpdate=async()=>{
++        if(bridgeUpd.busy||bridgeUpd.applying||typeof env.checkCodexBridgeUpdate!=='function')return;
++        setBridgeUpd(prev=>({...prev,busy:true,error:''}));
++        try{
++          const res=await env.checkCodexBridgeUpdate();
++          if(res?.ok){
++            setBridgeUpd({
++              busy:false,applying:false,checked:true,
++              hasUpdate:Boolean(res.hasUpdate),
++              currentVersion:String(res.currentVersion||''),
++              latestVersion:String(res.latestVersion||''),
++              updated:false,error:''
++            });
++          }else{
++            setBridgeUpd(prev=>({...prev,busy:false,checked:true,error:String(res?.error||text('检查更新失败','Update check failed'))}));
++          }
++        }catch(err){
++          setBridgeUpd(prev=>({...prev,busy:false,checked:true,error:String(err?.message||text('检查更新失败','Update check failed'))}));
++        }
++      };
++      const handleApplyBridgeUpdate=async()=>{
++        if(bridgeUpd.busy||bridgeUpd.applying||typeof env.applyCodexBridgeUpdate!=='function')return;
++        setBridgeUpd(prev=>({...prev,applying:true,error:''}));
++        try{
++          const res=await env.applyCodexBridgeUpdate();
++          if(res?.ok){
++            setBridgeUpd(prev=>({...prev,applying:false,hasUpdate:false,updated:true,currentVersion:String(res.currentVersion||prev.latestVersion||prev.currentVersion),error:''}));
++          }else{
++            setBridgeUpd(prev=>({...prev,applying:false,error:String(res?.error||text('更新失败','Update failed'))}));
++          }
++        }catch(err){
++          setBridgeUpd(prev=>({...prev,applying:false,error:String(err?.message||text('更新失败','Update failed'))}));
++        }
++      };
+       const toggleAdapterTrust=(mod,checked)=>{
+         const next=checked
+           ?[...new Set([...trustedAdapters,mod.id])]
+@@ -10072,6 +10326,23 @@
+             h('a',{href:mod.repoUrl,target:'_blank',rel:'noopener noreferrer','data-testid':`agy-mod-open-${mod.id}`,className:'pt-mod-link'},
+               icon('open_in_new',13,{'aria-hidden':true}),
+               h('span',null,text('打开仓库','Open repo'))))),
++        isInstalled&&mod.id==='agy-powertools-mods-codex-appserver'&&typeof env.checkCodexBridgeUpdate==='function'&&h('div',{style:{display:'flex',flexDirection:'column',gap:6,paddingTop:4,borderTop:'1px solid var(--border)'}},
++          h('div',{style:{display:'flex',alignItems:'center',justifyContent:'space-between',gap:8}},
++            h('span',{style:{fontSize:12,color:'var(--muted-foreground)',fontVariantNumeric:'tabular-nums'}},
++              bridgeUpd.updated
++                ?text(`已更新至 v${bridgeUpd.currentVersion}，重启生效`,`Updated to v${bridgeUpd.currentVersion}, restart to apply`)
++                :(bridgeUpd.hasUpdate
++                  ?text(`发现新版本 v${bridgeUpd.latestVersion}`,`Update v${bridgeUpd.latestVersion} available`)
++                  :(bridgeUpd.checked&&!bridgeUpd.error
++                    ?text(`已是最新 (v${bridgeUpd.currentVersion||mod.installedVersion||''})`,`Up to date (v${bridgeUpd.currentVersion||mod.installedVersion||''})`)
++                    :text('Codex Bridge 更新','Codex Bridge updates')))),
++            h('div',{style:{display:'flex',alignItems:'center',gap:6}},
++              h(Uy,{variant:'ghost',size:'sm',type:'button',disabled:bridgeUpd.busy||bridgeUpd.applying,onClick:()=>{void handleCheckBridgeUpdate();}},
++                icon('refresh',13,bridgeUpd.busy?{className:'animate-spin','aria-hidden':true}:{'aria-hidden':true}),
++                h('span',null,bridgeUpd.busy?text('检查中…','Checking…'):text('检查更新','Check'))),
++              bridgeUpd.hasUpdate&&h(Uy,{variant:'secondary',size:'sm',type:'button',disabled:bridgeUpd.applying,onClick:()=>{void handleApplyBridgeUpdate();}},
++                h('span',null,bridgeUpd.applying?text('更新中…','Updating…'):text('立即更新','Update'))))),
++          bridgeUpd.error&&h('div',{className:'pt-muted',role:'alert',style:{color:'var(--pt-error-text)',fontSize:12}},bridgeUpd.error)),
+         copyErrorId===mod.id&&h('div',{className:'pt-muted',role:'alert',style:{color:'var(--pt-error-text)'}},text('复制安装提示词失败','Failed to copy install prompt')),
+         h('div',{className:'pt-mod-pop-note'},text('第三方插件，安装前请先审阅仓库源码。','Third-party plugin. Review source before installing.')));
+ 
 diff --git a/lib/native-ui.js b/lib/native-ui.js
-index 25abcd7..324b830 100644
+index e6c2e54..12a7274 100644
 --- a/lib/native-ui.js
 +++ b/lib/native-ui.js
-@@ -5725,7 +5725,22 @@
+@@ -1745,6 +1745,8 @@
+       if (method === 'beta.aiTest') return 25000;
+       if (method === 'beta.aiListModels' || method === 'session.exportMarkdown') return 20000;
+       if (['pricing.refresh', 'update.check', 'update.autoCheck', 'update.install'].includes(method)) return 18000;
++      if (method === 'codexBridge.updateApply') return 60000;
++      if (method === 'codexBridge.updateCheck') return 15000;
+       if (method === 'external.workers.send' || method === 'external.workers.list' || method === 'office.ensureLoaded') return 15000;
+       if (method === 'beta.predictIntent') return 12000;
+       return 10000;
+@@ -5729,7 +5731,22 @@
          });
        },
        getExternalWorkerDetail: sessionId => request('external.workers.detail', { sessionId: String(sessionId || '') }, 10000),
@@ -1195,7 +1318,7 @@ index 25abcd7..324b830 100644
        abortExternalWorker: sessionId => {
          const id = sessionId && typeof sessionId === 'object' ? String(sessionId.sessionId ?? '').trim() : String(sessionId ?? '').trim();
          return request('external.workers.abort', { sessionId: id }, 10000);
-@@ -5781,9 +5796,35 @@
+@@ -5785,10 +5802,38 @@
            return res;
          });
        },
@@ -1232,13 +1355,16 @@ index 25abcd7..324b830 100644
 +          return res;
 +        });
        },
++      checkCodexBridgeUpdate: () => request('codexBridge.updateCheck', {}, 15000),
++      applyCodexBridgeUpdate: () => request('codexBridge.updateApply', {}, 60000),
        openExternalSubagent, closeExternalSubagent, activateAuxSubagentTab, deactivateAuxSubagentTab, isAuxSubagentSelected, auxSubagentMeta, setAuxSubagentMeta, expandExternalSubagentFullscreen, dockExternalSubagent, selectAuxSubagent, activeAuxSubagent, getAuxPaneWidth, setAuxPaneWidth, consumeRequestedExternalSubagent, externalReturnPath, returnFromPowertools,
        openNativeSettings, cancelAutoSwitch, openManagementTab, consumeRequestedTab, managementNavigationRevision:()=>managementNavigationRevision, isTurnRunning, navigateTurn:turn=>adapter.navigateTurn?.(turn),
+       subscribe:listener=>{listeners.add(listener);return()=>listeners.delete(listener);}, revision:()=>revision });
 diff --git a/lib/update-manager.mjs b/lib/update-manager.mjs
-index f7c1d43..cc8e55c 100644
+index f7c1d43..e2572a4 100644
 --- a/lib/update-manager.mjs
 +++ b/lib/update-manager.mjs
-@@ -722,6 +722,39 @@ export async function runUpdateJob(plan,{fetcher,verify=verifyInstalledRuntime,c
+@@ -722,6 +722,45 @@ export async function runUpdateJob(plan,{fetcher,verify=verifyInstalledRuntime,c
    if (plan.lockNonce) activeUpdateJobs.add(plan.lockNonce);
    const setState = (status, details) => writeState(paths, { status, version, attemptId, ...details });
    try{
@@ -1247,7 +1373,13 @@ index f7c1d43..cc8e55c 100644
 +      let forkCfg = null;
 +      try { forkCfg = JSON.parse(readFileSync(localForkPath, 'utf8')); } catch {}
 +      const updaterScript = typeof forkCfg?.updaterScript === 'string' ? forkCfg.updaterScript.trim() : '';
-+      if (forkCfg?.enabled !== false && updaterScript && existsSync(updaterScript)) {
++      if (forkCfg?.enabled !== false) {
++        if (!updaterScript || !existsSync(updaterScript)) {
++          throw new Error(
++            `已启用本地补丁模式 (local-fork.json)，但更新脚本不存在: ${updaterScript || '(空)'}。` +
++            `已中止官方原版更新以免覆盖定制补丁，请重新运行 codex-for-agy install 修复钩子路径。`
++          );
++        }
 +        if (isAutomatic && checkExternalRuntimeBusy(paths.data)) {
 +          setState('skipped', { reason: EXTERNAL_WORKERS_ACTIVE_REASON });
 +          return { status: 'skipped', reason: EXTERNAL_WORKERS_ACTIVE_REASON, version, ...(attemptId ? { attemptId } : {}) };

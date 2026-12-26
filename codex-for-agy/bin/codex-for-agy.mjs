@@ -27,7 +27,7 @@ switch (cmd) {
     run('codex-bridge.mjs', ['setup', ...rest]);
     break;
   case 'update':
-    run('update-powertools.mjs', rest);
+    run('self-update.mjs', rest);
     break;
   case 'sync':
     run('sync-plugin.mjs', rest);
@@ -38,7 +38,7 @@ switch (cmd) {
 Usage:
   codex-for-agy install [--plugin-only]   Install companion plugin + patched Agy Powertools
   codex-for-agy setup                     Verify local Codex CLI / Desktop & login status
-  codex-for-agy update                    Sync upstream Agy Powertools & replay local patch
+  codex-for-agy update [--check]          Check/install latest codex-for-agy release & replay patch
   codex-for-agy uninstall [--with-powertools]
 `);
     break;
