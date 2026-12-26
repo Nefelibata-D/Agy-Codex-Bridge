@@ -568,7 +568,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, await updater.check({ force: true }));
     }
     if (req.method === 'POST' && p === '/update/config') {
-      const body = await readJsonBody(req);
+      const body = await readBody(req);
       return sendJson(res, 200, updater.setAutoCheck(body?.autoCheck !== false));
     }
     if (req.method === 'POST' && p === '/update/apply') {

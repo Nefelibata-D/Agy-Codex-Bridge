@@ -83,7 +83,7 @@ codex-for-agy uninstall [--with-powertools]
 ## 核心能力
 
 ### `agy-for-codex`
-- **MCP 工具集**：向 Codex 暴露 `agy_run`、`agy_status`、`agy_steer`、`agy_cancel`、`agy_list`、`agy_set_config`、`agy_fork`，支持运行中插话纠偏与断线状态恢复。
+- **MCP 工具集**：向 Codex 暴露 `agy_run`、`agy_status`、`agy_steer`、`agy_cancel`、`agy_list`、`agy_logs`，支持轻量进度监督、运行中插话纠偏与断线状态恢复。
 - **权限审核流**：`auto` 模式自动放行；`default` / `accept-edits` / `plan` 模式挂起 `session/request_permission`，在 UI 弹出编号审批卡片并顺延等待超时。
 - **原生界面集成**：以 Light-DOM 复用 Codex 主题变量，集成至右侧「打开」网格与「摘要」抽屉；支持中英文自动适配与手动切换、上下文缓存命中率统计、定时等待与后台任务输出查看。
 

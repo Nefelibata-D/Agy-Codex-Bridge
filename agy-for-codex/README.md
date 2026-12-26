@@ -4,7 +4,7 @@
 
 ## 核心能力
 - **原生右侧面板与摘要集成**：零修改 Codex 安装包，通过原生 `--remote-debugging-port=9229` 以 Light-DOM 复用 Codex 全部原生 CSS 主题变量，在右侧「打开」入口与「摘要」抽屉中直接管理 Gemini 子智能体。
-- **合规双向协作（MCP + ACP）**：通过官方 `agy acp`（JSON-RPC 2.0）与 Codex MCP（`agy_run` / `agy_status` / `agy_steer` / `agy_cancel` / `agy_list`）实现多轮对话、流式进度、运行中插话纠偏与断线自动恢复。
+- **合规双向协作（MCP + ACP）**：通过官方 `agy acp`（JSON-RPC 2.0）与 Codex MCP（`agy_run` / `agy_status` / `agy_steer` / `agy_cancel` / `agy_list` / `agy_logs`）实现多轮对话、轻量进度监督、运行中插话纠偏与断线自动恢复。
 - **交互式权限审核**：`Auto` 模式自动放行；非 `Auto` 模式（`Default` / `Accept edits` / `Plan`）遇到需确认操作时自动挂起并弹出 Antigravity 同款审核卡片（`1/2/3` 编号选项 + `确认 ↵`）。
 - **状态持久化与级联清理**：会话与归属关系保存在系统标准用户数据目录，升级或重装包不会丢失；支持单条/批量级联清理 CLI 落盘会话。
 

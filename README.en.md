@@ -83,7 +83,7 @@ codex-for-agy uninstall [--with-powertools]
 ## Capabilities
 
 ### `agy-for-codex`
-- **MCP Toolset**: Exposes `agy_run`, `agy_status`, `agy_steer`, `agy_cancel`, `agy_list`, `agy_set_config`, and `agy_fork` with mid-flight steering and disconnect recovery.
+- **MCP Toolset**: Exposes `agy_run`, `agy_status`, `agy_steer`, `agy_cancel`, `agy_list`, and `agy_logs` with lightweight progress supervision, mid-flight steering, and disconnect recovery.
 - **Permission Flow**: Auto-approves in `auto` mode; suspends `session/request_permission` in `default` / `accept-edits` / `plan` modes with an interactive approval card and extended wait deadlines.
 - **Native UI Integration**: Mounts via Light-DOM inheriting Codex CSS tokens in the right-panel launcher and Summary drawer; includes automatic `zh`/`en` localization, context window & cache breakdown, timer countdowns, and background task output inspection.
 
