@@ -19,9 +19,16 @@ const MCP_SCRIPT = path.resolve(__dirname, 'mcp-server.mjs');
 const LAUNCHER_SCRIPT = path.resolve(__dirname, 'launcher.mjs');
 const UI_BUNDLE = path.join(PKG_ROOT, 'ui', 'dist', 'assets', 'app.js');
 const SKILL_SRC = path.join(PKG_ROOT, 'skills', 'agy-for-codex', 'SKILL.md');
+const AGENTS_RULE_SRC = path.join(PKG_ROOT, 'rules', 'AGENTS.md');
+const AGENTS_START_MARK = '<!-- agy-for-codex:start -->';
+const AGENTS_END_MARK = '<!-- agy-for-codex:end -->';
 
 function getCodexSkillDir() {
   return path.join(path.dirname(getCodexConfigPath()), 'skills', 'agy-for-codex');
+}
+
+function getCodexAgentsPath() {
+  return path.join(path.dirname(getCodexConfigPath()), 'AGENTS.md');
 }
 
 function syncCodexSkill() {
@@ -31,6 +38,40 @@ function syncCodexSkill() {
   const targetFile = path.join(targetDir, 'SKILL.md');
   fs.copyFileSync(SKILL_SRC, targetFile);
   return targetFile;
+}
+
+function upsertCodexAgentsRule() {
+  if (!fs.existsSync(AGENTS_RULE_SRC)) return null;
+  const targetPath = getCodexAgentsPath();
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  const ruleBody = fs.readFileSync(AGENTS_RULE_SRC, 'utf8').trim();
+  const block = `${AGENTS_START_MARK}\n${ruleBody}\n${AGENTS_END_MARK}`;
+  const existing = fs.existsSync(targetPath) ? fs.readFileSync(targetPath, 'utf8') : '';
+  const blockRe = new RegExp(`${AGENTS_START_MARK}[\\s\\S]*?${AGENTS_END_MARK}`, 'm');
+
+  let next;
+  let status;
+  if (blockRe.test(existing)) {
+    next = existing.replace(blockRe, block);
+    status = 'updated';
+  } else {
+    const prefix = existing.trimEnd();
+    next = (prefix ? `${prefix}\n\n` : '') + `${block}\n`;
+    status = 'added';
+  }
+  fs.writeFileSync(targetPath, next.replace(/\n{3,}/g, '\n\n').trimEnd() + '\n', 'utf8');
+  return { path: targetPath, status };
+}
+
+function removeCodexAgentsRule() {
+  const targetPath = getCodexAgentsPath();
+  if (!fs.existsSync(targetPath)) return false;
+  const existing = fs.readFileSync(targetPath, 'utf8');
+  const blockRe = new RegExp(`\\n?${AGENTS_START_MARK}[\\s\\S]*?${AGENTS_END_MARK}\\n?`, 'm');
+  if (!blockRe.test(existing)) return false;
+  const cleaned = existing.replace(blockRe, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  fs.writeFileSync(targetPath, cleaned ? `${cleaned}\n` : '', 'utf8');
+  return true;
 }
 
 function escapeTomlString(str) {
@@ -203,6 +244,13 @@ export async function runSetup({ skipShortcut = false } = {}) {
     console.log(`[setup] Installed Codex skill: ${skillInstalled}`);
   }
 
+  const agentsRule = upsertCodexAgentsRule();
+  if (agentsRule) {
+    console.log(
+      `[setup] ${agentsRule.status === 'added' ? 'Added' : 'Updated'} mandatory MCP routing rule in ${agentsRule.path}`
+    );
+  }
+
   if (!fs.existsSync(UI_BUNDLE)) {
     console.warn(`[setup] Warning: UI bundle not found at ${UI_BUNDLE}. Run "npm run build:ui" to build it.`);
   } else {
@@ -247,6 +295,9 @@ export async function runUninstall({ purge = false } = {}) {
     fs.rmSync(skillDir, { recursive: true, force: true });
     console.log(`[uninstall] Removed Codex skill: ${skillDir}`);
   }
+  if (removeCodexAgentsRule()) {
+    console.log(`[uninstall] Removed agy-for-codex routing rule from ${getCodexAgentsPath()}`);
+  }
   if (purge) {
     const stateDir = getStateDir();
     if (fs.existsSync(stateDir)) {
@@ -261,6 +312,8 @@ export async function runDoctor() {
   const brokerPort = Number(process.env.AGY_CODEX_BROKER_PORT || 18929);
   const configPath = getCodexConfigPath();
   const configExists = fs.existsSync(configPath) && /^\s*\[mcp_servers\.agy_for_codex\]/m.test(fs.readFileSync(configPath, 'utf8'));
+  const agentsPath = getCodexAgentsPath();
+  const agentsRuleExists = fs.existsSync(agentsPath) && fs.readFileSync(agentsPath, 'utf8').includes(AGENTS_START_MARK);
   const codex = findCodexDesktopExecutable();
   const agyProbe = probeAgyCli();
   const agyCliDir = getAgyCliDir();
@@ -307,6 +360,7 @@ export async function runDoctor() {
     ],
     ['Codex Desktop', codex ? codex.appBundle || codex.path : 'NOT FOUND (set CODEX_DESKTOP_EXE)'],
     ['Codex config.toml', configExists ? `OK (${configPath})` : `NOT CONFIGURED (${configPath})`],
+    ['Codex AGENTS.md', agentsRuleExists ? `OK (${agentsPath})` : `MISSING RULE (${agentsPath}; run "agy-for-codex setup")`],
     ['State dir', getStateDir()],
     ['Broker log', getBrokerLogFile()],
     [`Codex CDP (:${cdpPort})`, cdpOk ? 'CONNECTED' : 'NOT LISTENING'],

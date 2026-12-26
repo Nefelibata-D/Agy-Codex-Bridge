@@ -82,22 +82,24 @@ async function brokerFetch(pathname, options = {}) {
 }
 
 const MCP_INSTRUCTIONS = [
-  'agy_for_codex bridges Codex to local Google Antigravity (Gemini) subagents via official `agy acp` and streams live progress into Codex Desktop.',
-  '- Pass `cwd` (current project root) and a short descriptive `title`.',
+  'MANDATORY ROUTING: agy_for_codex MCP is the ONLY sanctioned channel for calling local Google Antigravity (Gemini) subagents from Codex.',
+  '- NEVER bypass MCP via shell/CLI (`agy`, `agy acp`, `gemini`, `agy-for-codex`), direct HTTP requests to the local broker, reading internal state/log files, or wrapping Gemini inside `spawn_agent`. Bypassing breaks the Codex Desktop Gemini UI, approval cards, and mid-flight steering.',
+  '- If an MCP tool fails or is unreachable, call `agy_logs` or report the error to the user and STOP — never fall back to shell/HTTP.',
+  '- Always pass `cwd` (current project root) and a short descriptive `title` to `agy_run`.',
   '- Prefer `wait: true` (default) for Q&A, code reviews, and multi-turn collaboration; use `wait: false` when doing concurrent work.',
   '- Reuse `taskId` in `agy_run` for follow-up turns in the same session.',
   '- Use `agy_status({ taskId })` for incremental progress supervision (phase, context %, brief recent action titles & output delta; hides internal thinking and raw tool payloads), or `agy_status({ taskId, wait: true })` to wait for completion.',
   '- Use `agy_steer({ taskId, prompt })` to redirect a running Gemini subagent mid-flight.',
   '- If a response includes `interventionCount > 0`, the user steered Gemini directly in the UI — respect the user\'s steered direction.',
   '- Choose `mode`: `"plan"` for read-only reviews/analysis, `"default"` or `"accept-edits"` when edits/commands need UI approval, `"auto"` only when explicitly requested.',
-  '- Tasks run on a persistent local broker: after a timeout or disconnect, call `agy_list` + `agy_status({ taskId, wait: true })` to recover; call `agy_logs` only when troubleshooting errors.'
+  '- After a timeout or disconnect, call `agy_list` + `agy_status({ taskId, wait: true })` to recover without restarting.'
 ].join('\n');
 
 const TOOLS = [
   {
     name: 'agy_run',
     description:
-      'Spawn or follow up a Gemini / Antigravity subagent via official `agy acp`. Progress streams into Codex Desktop UI automatically.',
+      'Spawn or follow up a Gemini / Antigravity subagent (ONLY sanctioned channel; never run `agy` CLI or local HTTP requests in a shell). Progress streams into Codex Desktop UI automatically.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -495,7 +497,7 @@ process.stdin.on('data', async (chunk) => {
           result: {
             protocolVersion: params?.protocolVersion || '2024-11-05',
             capabilities: { tools: {} },
-            serverInfo: { name: 'agy-for-codex', version: '1.0.6' },
+            serverInfo: { name: 'agy-for-codex', version: '1.0.7' },
             instructions: MCP_INSTRUCTIONS
           }
         });
