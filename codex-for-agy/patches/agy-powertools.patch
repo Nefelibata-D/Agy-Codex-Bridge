@@ -1,5 +1,5 @@
 diff --git a/lib/codex-bridge.mjs b/lib/codex-bridge.mjs
-index b227260..4e7ccd2 100644
+index b227260..126cbdd 100644
 --- a/lib/codex-bridge.mjs
 +++ b/lib/codex-bridge.mjs
 @@ -1593,6 +1593,12 @@ export function inferContextWindowLimit(model = '') {
@@ -15,6 +15,15 @@ index b227260..4e7ccd2 100644
  function normalizeCodexTokenUsage(raw) {
    if (!raw || typeof raw !== 'object') return null;
    const inputTokens = Math.max(0, Math.round(Number(raw.input_tokens ?? raw.inputTokens ?? 0) || 0));
+@@ -2013,7 +2019,7 @@ export async function runCodexExec({
+   images = [],
+   ephemeral = false,
+   sessionId = '',
+-  timeoutMs = 1_800_000,
++  timeoutMs = 7_200_000,
+   idleTimeoutMs = 900_000,
+   signal,
+   onStepUpdate,
 @@ -2148,6 +2154,7 @@ export async function runCodexExec({
      let turnFailedError = '';
      const nonFatalWarnings = [];
@@ -51,10 +60,26 @@ index b227260..4e7ccd2 100644
            fallbackLastCachedTokens = cachedInputTokens;
          }
 diff --git a/lib/companion-adapter-bridge.mjs b/lib/companion-adapter-bridge.mjs
-index 6d30c1a..8e56102 100644
+index 6d30c1a..674e8a9 100644
 --- a/lib/companion-adapter-bridge.mjs
 +++ b/lib/companion-adapter-bridge.mjs
-@@ -393,6 +393,7 @@ export async function runCompanionAdapterExec({
+@@ -11,7 +11,7 @@ import { manageWorkerTermination } from './worker-process.mjs';
+ export const COMPANION_PROTOCOL_VERSION = 1;
+ export const COMPANION_PROBE_CACHE_TTL_MS = 60_000;
+ export const COMPANION_PROBE_TIMEOUT_MS = 4_000;
+-export const COMPANION_DEFAULT_IDLE_TIMEOUT_MS = 300_000;
++export const COMPANION_DEFAULT_IDLE_TIMEOUT_MS = 900_000;
+ export const COMPANION_MAX_NDJSON_LINE = 4 * 1024 * 1024;
+ export const COMPANION_MAX_PROBE_STDOUT = 512 * 1024;
+ export const COMPANION_MAX_MODELS = 128;
+@@ -387,12 +387,13 @@ export async function runCompanionAdapterExec({
+   reasoningEffort = '',
+   sessionId = '',
+   ephemeral = false,
+-  timeoutMs = 1_800_000,
++  timeoutMs = 7_200_000,
+   idleTimeoutMs = COMPANION_DEFAULT_IDLE_TIMEOUT_MS,
+   env = process.env,
    now = () => Date.now(),
    signal,
    onProgress,
@@ -62,6 +87,17 @@ index 6d30c1a..8e56102 100644
    spawnFn = spawn,
    platform = process.platform,
    maxLineBytes = COMPANION_MAX_NDJSON_LINE
+@@ -424,8 +425,8 @@ export async function runCompanionAdapterExec({
+     permissionCeiling,
+     adapter.capabilities?.permissions
+   );
+-  const effectiveTimeoutMs = Math.min(3_600_000, Math.max(50, Math.floor(Number(timeoutMs) || 1_800_000)));
+-  const effectiveIdleTimeoutMs = Math.min(3_600_000, Math.max(50, Math.floor(Number(idleTimeoutMs) || COMPANION_DEFAULT_IDLE_TIMEOUT_MS)));
++  const effectiveTimeoutMs = Math.min(7_200_000, Math.max(50, Math.floor(Number(timeoutMs) || 7_200_000)));
++  const effectiveIdleTimeoutMs = Math.min(7_200_000, Math.max(50, Math.floor(Number(idleTimeoutMs) || COMPANION_DEFAULT_IDLE_TIMEOUT_MS)));
+   const lineCap = Math.max(4096, Math.floor(Number(maxLineBytes) || COMPANION_MAX_NDJSON_LINE));
+   const childEnv = buildCompanionAdapterEnv(env);
+   const startedAt = now();
 @@ -556,7 +557,7 @@ export async function runCompanionAdapterExec({
          phase = 'answering';
          const ts = now();
@@ -210,7 +246,7 @@ index 1e9232d..2202ba3 100644
        permissions: Array.isArray(adapter.capabilities?.permissions) ? [...adapter.capabilities.permissions] : ['read-only']
      }
 diff --git a/lib/external-agent.mjs b/lib/external-agent.mjs
-index c1742df..55f0095 100644
+index c1742df..5e9d996 100644
 --- a/lib/external-agent.mjs
 +++ b/lib/external-agent.mjs
 @@ -1,6 +1,7 @@
@@ -239,6 +275,17 @@ index c1742df..55f0095 100644
    isValidCompanionEffort,
    isValidCompanionModel,
    isValidCompanionSessionId,
+@@ -105,8 +108,8 @@ const DEFAULT_MAX_STEPS = 12;
+ const HARD_MAX_STEPS = 32;
+ const DEFAULT_EXEC_TIMEOUT_MS = 60_000;
+ const MAX_EXEC_TIMEOUT_MS = 120_000;
+-export const DEFAULT_WORKER_TIMEOUT_MS = 1_800_000;
+-export const MAX_WORKER_TIMEOUT_MS = 3_600_000;
++export const DEFAULT_WORKER_TIMEOUT_MS = 7_200_000;
++export const MAX_WORKER_TIMEOUT_MS = 7_200_000;
+ const DEFAULT_COOLDOWN_MS = 60_000;
+ const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 300_000;
+ const DEFAULT_TURN_IDLE_TIMEOUT_MS = 180_000;
 @@ -2933,6 +2936,7 @@ function buildNormalizedSessionDetail(raw) {
      ...(raw.adapterId ? { adapterId: raw.adapterId } : {}),
      ...(raw.adapterModId ? { adapterModId: raw.adapterModId } : {}),
@@ -1549,9 +1596,18 @@ index f7c1d43..e2572a4 100644
      setState('downloading');
      let expected=asset.sha256;
 diff --git a/scripts/external-agent-mcp.mjs b/scripts/external-agent-mcp.mjs
-index 3161b7a..0088c48 100644
+index 3161b7a..6d9a8aa 100644
 --- a/scripts/external-agent-mcp.mjs
 +++ b/scripts/external-agent-mcp.mjs
+@@ -223,7 +223,7 @@ export const TOOLS = [
+         },
+         timeoutMs: {
+           type: 'integer',
+-          description: 'Optional total background worker execution timeout in milliseconds (default 1800000 = 30 min, clamped up to 3600000 = 60 min). Decoupled from per-call waitMs.'
++          description: 'Optional total background worker execution timeout in milliseconds (default 7200000 = 120 min, clamped up to 7200000 = 120 min). Decoupled from per-call waitMs.'
+         },
+         idleTimeoutMs: {
+           type: 'integer',
 @@ -307,6 +307,25 @@ export const TOOLS = [
        },
        additionalProperties: false
@@ -1589,6 +1645,19 @@ index 3161b7a..0088c48 100644
        } else {
          return {
            isError: true,
+diff --git a/skills/external-subagent/SKILL.md b/skills/external-subagent/SKILL.md
+index e4b79c3..bc070a0 100644
+--- a/skills/external-subagent/SKILL.md
++++ b/skills/external-subagent/SKILL.md
+@@ -53,7 +53,7 @@ Call these 4 tools directly with `call_mcp_tool`:
+ 
+ ## 4. Zero-Polling Native Reactive Wakeup and Graceful `schedule` Fallback
+ 
+-Antigravity enforces a hard 3-minute (`180s`) deadline per MCP tool call. External workers run decoupled in the background (`timeoutMs` default `1800000` = 30 min, up to `3600000` = 60 min; Codex 15-minute inactivity watchdog; Claude Code 90-second default watchdog; override with `idleTimeoutMs`).
++Antigravity enforces a hard 3-minute (`180s`) deadline per MCP tool call. External workers run decoupled in the background (`timeoutMs` default `7200000` = 120 min, up to `7200000` = 120 min; Codex / companion 15-minute inactivity watchdog; Claude Code 90-second default watchdog; override with `idleTimeoutMs`).
+ 
+ - **Fast tasks (< `waitMs`)**: complete inline in a single call and return `{ ok: true, status: "completed", text, touchedFiles, ... }`.
+ - **Native reactive wakeup (`wakeArmed: true`, `wakeMode: "push"`)**:
 diff --git a/tests/accounts.test.mjs b/tests/accounts.test.mjs
 index d368afc..dacfcfd 100644
 --- a/tests/accounts.test.mjs
