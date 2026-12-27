@@ -2,8 +2,18 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { STRINGS, type Dict, useLocale } from './i18n';
+import { SubagentAvatar, type AvatarStatus } from './SubagentAvatar';
 import { CodeBlock, HighlightedText, tryFormatJson } from './syntax';
-import type { FileChangeRecord, PendingPermission, Snapshot, TaskRecord, TurnRecord, UpdateState } from './types';
+import type {
+  FileChangeRecord,
+  ParentBridgeMeta,
+  ParentMessageRecord,
+  PendingPermission,
+  Snapshot,
+  TaskRecord,
+  TurnRecord,
+  UpdateState
+} from './types';
 
 const PASSTHROUGH_URL = (url: string) => url;
 
@@ -152,6 +162,116 @@ function normalizeDisplayPath(raw: string): string {
     .replace(/^file:\/\/\/?/i, '')
     .replace(/^\/([A-Za-z]:[\\/])/, '$1')
     .replace(/\\/g, '/');
+}
+
+function normalizeProjectKey(raw?: string | null): string {
+  if (!raw) return '';
+  return normalizeDisplayPath(raw).replace(/\/+$/, '').toLowerCase();
+}
+
+function stripMarkdownFirstLine(raw?: string | null): string {
+  if (!raw) return '';
+  const lines = String(raw).replace(/\r\n?/g, '\n').split('\n');
+  let picked = '';
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (/^```/.test(trimmed) || /^[-*_]{3,}$/.test(trimmed)) continue;
+    picked = trimmed;
+    break;
+  }
+  if (!picked) return '';
+  return picked
+    .replace(/^#{1,6}\s+/, '')
+    .replace(/^(?:>\s*)+/, '')
+    .replace(/^\s*(?:[-*+•]\s+(?:\[[ xX]\]\s+)?|\d+[.)、]\s+)/, '')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*$/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/~~([^~]+)~~/g, '$1')
+    .replace(/(^|[^\w])\*([^*\s][^*]*?)\*(?=[^\w]|$)/g, '$1$2')
+    .replace(/(^|[^\w])_([^_\s][^_]*?)_(?=[^\w]|$)/g, '$1$2')
+    .replace(/<\/?[a-z][^>]*>/gi, '')
+    .replace(/[*`]+/g, '')
+    .replace(/[ \t]+/g, ' ')
+    .trim();
+}
+
+function getTaskAvatarStatus(t: TaskRecord): AvatarStatus {
+  if (t.pendingPermission) return 'approval';
+  if (t.pendingQuestion?.status === 'waiting') return 'question';
+  if (t.status === 'running') return 'running';
+  if (t.status === 'failed') return 'failed';
+  if (t.status === 'cancelled') return 'cancelled';
+  return 'idle';
+}
+
+function getLatestTurnFinalText(t: TaskRecord): string {
+  const timeline = Array.isArray(t.timeline) ? t.timeline : [];
+  const latest = timeline.length > 0 ? timeline[timeline.length - 1] : null;
+  if (latest) {
+    const blocks = Array.isArray(latest.blocks) ? latest.blocks : [];
+    const trailing: string[] = [];
+    for (let i = blocks.length - 1; i >= 0; i--) {
+      const blk = blocks[i];
+      if (blk?.type === 'thought') continue;
+      if (blk?.type === 'text' && typeof blk.text === 'string') {
+        trailing.unshift(blk.text);
+      } else {
+        break;
+      }
+    }
+    const joined = trailing.join('').trim();
+    if (joined) return joined;
+    if (typeof latest.output === 'string' && latest.output.trim()) return latest.output.trim();
+  }
+  return typeof t.output === 'string' ? t.output.trim() : '';
+}
+
+function getTaskPreview(t: TaskRecord, dict: Dict): { text: string; shimmer: boolean } {
+  if (t.pendingPermission) {
+    const permLabel = stripMarkdownFirstLine(t.pendingPermission.title) || t.pendingPermission.title;
+    return { text: dict.waitingApprovalPreview(permLabel), shimmer: false };
+  }
+  if (t.pendingQuestion?.status === 'waiting') {
+    return { text: dict.waitingParentPreview(stripMarkdownFirstLine(t.pendingQuestion.message)), shimmer: false };
+  }
+  if (t.status === 'running') {
+    const timeline = Array.isArray(t.timeline) ? t.timeline : [];
+    const latest = timeline.length > 0 ? timeline[timeline.length - 1] : null;
+    const tools = Array.isArray(latest?.tools) ? latest.tools : [];
+    const activeTool = [...tools].reverse().find((tool) => tool.status === 'running' || tool.status === 'in_progress');
+    if (activeTool) {
+      const formatted = formatToolTitle(activeTool.title);
+      const label = formatted.summary ? `${formatted.name} ${formatted.summary}` : formatted.full;
+      return { text: stripMarkdownFirstLine(label) || label, shimmer: true };
+    }
+    const blocks = Array.isArray(latest?.blocks) ? latest.blocks : [];
+    const lastTextBlock = [...blocks].reverse().find((b) => b.type === 'text' && b.text && b.text.trim());
+    if (lastTextBlock?.text) {
+      const plain = stripMarkdownFirstLine(lastTextBlock.text);
+      if (plain) return { text: plain, shimmer: true };
+    }
+    if (t.lastSummary && !/^思考中[:：]/.test(t.lastSummary)) {
+      const plain = stripMarkdownFirstLine(t.lastSummary);
+      if (plain) return { text: plain, shimmer: true };
+    }
+    return { text: tools.length > 0 ? dict.thinkingPreview : dict.startingPreview, shimmer: true };
+  }
+  if (t.status === 'cancelled') {
+    return { text: dict.cancelled, shimmer: false };
+  }
+  if (t.status === 'failed') {
+    return { text: stripMarkdownFirstLine(t.error || t.lastSummary) || dict.failed, shimmer: false };
+  }
+  const finalPlain = stripMarkdownFirstLine(getLatestTurnFinalText(t));
+  if (finalPlain) return { text: finalPlain, shimmer: false };
+  const summaryPlain = stripMarkdownFirstLine(t.lastSummary);
+  if (summaryPlain) return { text: summaryPlain, shimmer: false };
+  return { text: `${baseName(t.cwd)} · ${dict.turns(t.turns)}`, shimmer: false };
 }
 
 function splitNonEmptyLines(text: string): string[] {
@@ -1173,9 +1293,238 @@ function ToolGroup({
   );
 }
 
+const PARENT_BRIDGE_SERVER_RE = /^parent[_-]bridge(?:_[a-z0-9-]+)?$/i;
+const PARENT_BRIDGE_TITLE_RE =
+  /^(?:MCP\s+Tool\s+)?(?:mcp_)?(?:parent[_-]bridge(?:_[a-z0-9-]+)?[_./:])?(notify_parent|withdraw_question)$/i;
+
+function extractParentBridgeMeta(
+  tool: TurnRecord['tools'][number],
+  parentMessages?: ParentMessageRecord[]
+): ParentBridgeMeta | null {
+  let meta: ParentBridgeMeta | null = tool.parentBridge ? { ...tool.parentBridge } : null;
+
+  if (!meta) {
+    let parsedIn: Record<string, unknown> | null = null;
+    if (tool.input) {
+      try {
+        const obj = JSON.parse(tool.input);
+        if (obj && typeof obj === 'object') parsedIn = obj as Record<string, unknown>;
+      } catch {}
+    }
+
+    if (parsedIn) {
+      const serverName = String(parsedIn.ServerName || parsedIn.serverName || '').trim();
+      const toolName = String(parsedIn.ToolName || parsedIn.toolName || '').trim();
+      if (serverName || toolName) {
+        if (
+          PARENT_BRIDGE_SERVER_RE.test(serverName) &&
+          (toolName === 'notify_parent' || toolName === 'withdraw_question')
+        ) {
+          const args =
+            parsedIn.Arguments && typeof parsedIn.Arguments === 'object'
+              ? (parsedIn.Arguments as Record<string, unknown>)
+              : parsedIn.arguments && typeof parsedIn.arguments === 'object'
+                ? (parsedIn.arguments as Record<string, unknown>)
+                : {};
+          meta = {
+            action: toolName,
+            message: typeof args.message === 'string' ? args.message : '',
+            needReply: args.needReply === true,
+            msgId: typeof args.msgId === 'string' ? args.msgId : ''
+          };
+        } else {
+          return null;
+        }
+      }
+    }
+
+    if (!meta) {
+      const m = String(tool.title || '').trim().match(PARENT_BRIDGE_TITLE_RE);
+      if (!m) return null;
+      const action = m[1].toLowerCase() as 'notify_parent' | 'withdraw_question';
+      let message = '';
+      let needReply = false;
+      let msgId = '';
+      if (parsedIn) {
+        if (typeof parsedIn.message === 'string') message = parsedIn.message;
+        needReply = parsedIn.needReply === true;
+        if (typeof parsedIn.msgId === 'string') msgId = parsedIn.msgId;
+      } else if (tool.input) {
+        const msgMatch = tool.input.match(/"message"\s*:\s*"((?:\\.|[^"\\])*)"/);
+        if (msgMatch) {
+          try {
+            message = JSON.parse(`"${msgMatch[1]}"`);
+          } catch {
+            message = msgMatch[1];
+          }
+        }
+        needReply = /"needReply"\s*:\s*true/i.test(tool.input);
+        const idMatch = tool.input.match(/"msgId"\s*:\s*"([^"]+)"/);
+        if (idMatch) msgId = idMatch[1];
+      }
+      meta = { action, message, needReply, msgId };
+    }
+  }
+
+  if (tool.output) {
+    try {
+      const out = JSON.parse(tool.output) as Record<string, unknown>;
+      if (out && typeof out === 'object') {
+        if (typeof out.msgId === 'string' && !meta.msgId) meta.msgId = out.msgId;
+        if (typeof out.replied === 'boolean') meta.replied = out.replied;
+        if (typeof out.reply === 'string' && !meta.reply) meta.reply = out.reply;
+        if (typeof out.timedOut === 'boolean') meta.timedOut = out.timedOut;
+        if (typeof out.withdrawn === 'boolean') meta.withdrawn = out.withdrawn;
+        if (typeof out.delivered === 'boolean') meta.delivered = out.delivered;
+      }
+    } catch {}
+  }
+
+  if (Array.isArray(parentMessages) && parentMessages.length > 0) {
+    const matched =
+      (meta.msgId ? parentMessages.find((m) => m.id === meta.msgId) : null) ||
+      (meta.message ? [...parentMessages].reverse().find((m) => m.message === meta.message) : null);
+    if (matched) {
+      if (!meta.message && matched.message) meta.message = matched.message;
+      if (matched.needReply) meta.needReply = true;
+      if (matched.status === 'answered' && matched.reply) {
+        meta.replied = true;
+        meta.reply = matched.reply;
+      } else if (matched.status === 'withdrawn') {
+        meta.withdrawn = true;
+      } else if (matched.status === 'pending') {
+        meta.timedOut = true;
+      }
+    }
+  }
+
+  return meta;
+}
+
+function ParentMessageItem({
+  tool,
+  meta,
+  turnRunning,
+  dict
+}: {
+  tool: TurnRecord['tools'][number];
+  meta: ParentBridgeMeta;
+  turnRunning: boolean;
+  dict: Dict;
+}) {
+  const active =
+    turnRunning && (tool.status === 'running' || tool.status === 'in_progress' || tool.status === 'pending');
+  const failed = tool.status === 'failed' || tool.status === 'error';
+  const [open, setOpen] = useState(active && Boolean(meta.needReply));
+  const prevActiveRef = useRef(active);
+  useEffect(() => {
+    if (prevActiveRef.current && !active) setOpen(false);
+    else if (!prevActiveRef.current && active && meta.needReply) setOpen(true);
+    prevActiveRef.current = active;
+  }, [active, meta.needReply]);
+
+  const isWithdraw = meta.action === 'withdraw_question';
+  let label: string = dict.parentMsgSent;
+  let statusText = '';
+  let statusTone: 'waiting' | 'replied' | 'muted' | '' = '';
+
+  if (isWithdraw) {
+    if (failed) label = dict.parentWithdrawFailed;
+    else if (active) label = dict.parentWithdrawRunning;
+    else label = dict.parentWithdrawDone;
+  } else {
+    if (failed) {
+      label = dict.parentMsgFailed;
+    } else if (active) {
+      if (meta.needReply) {
+        label = dict.parentMsgSent;
+        statusText = dict.parentMsgWaiting;
+        statusTone = 'waiting';
+      } else {
+        label = dict.parentMsgSending;
+      }
+    } else {
+      label = dict.parentMsgSent;
+      if (meta.replied) {
+        statusText = dict.parentMsgReplied;
+        statusTone = 'replied';
+      } else if (meta.withdrawn) {
+        statusText = dict.parentMsgWithdrawn;
+        statusTone = 'muted';
+      } else if (meta.timedOut) {
+        statusText = dict.parentMsgNoReply;
+        statusTone = 'muted';
+      }
+    }
+  }
+
+  const hasDetail = Boolean(
+    meta.message || meta.reply || (!active && !isWithdraw && (meta.timedOut || meta.withdrawn))
+  );
+
+  return (
+    <div className="agy-parent-msg" data-failed={failed ? 'true' : 'false'}>
+      <button
+        type="button"
+        className="agy-parent-msg-btn"
+        aria-expanded={hasDetail ? open : undefined}
+        onClick={() => hasDetail && setOpen((v) => !v)}
+        style={hasDetail ? undefined : { cursor: 'default' }}
+      >
+        <span className="agy-parent-msg-ico" aria-hidden="true">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+            {isWithdraw ? (
+              <path d="M12.5 9.5a4.5 4.5 0 0 0-7.7-3.2L3 8M3 4.5V8h3.5" />
+            ) : (
+              <path d="M3.5 12.5 12.5 3.5M6.5 3.5h6v6" />
+            )}
+          </svg>
+        </span>
+        <span className={`agy-parent-msg-label${active && !statusText ? ' pt-text-shimmer' : ''}`}>{label}</span>
+        {statusText && (
+          <span
+            className={`agy-parent-msg-status${statusTone === 'waiting' ? ' pt-text-shimmer' : ''}`}
+            data-tone={statusTone}
+          >
+            {statusText}
+          </span>
+        )}
+        {hasDetail && Ico.chevRight}
+      </button>
+      {hasDetail && (
+        <div className="agy-collapse" data-open={open ? 'true' : 'false'}>
+          <div className="agy-collapse-inner">
+            <div className="agy-parent-msg-body">
+              {meta.message && (
+                <div className="agy-parent-msg-sec">
+                  <div className="agy-parent-msg-k">{dict.parentMsgToLabel}</div>
+                  <div className="agy-parent-msg-v">{meta.message}</div>
+                </div>
+              )}
+              {meta.reply && (
+                <div className="agy-parent-msg-sec">
+                  <div className="agy-parent-msg-k">{dict.parentMsgReplyLabel}</div>
+                  <div className="agy-parent-msg-v">{meta.reply}</div>
+                </div>
+              )}
+              {!meta.reply && !active && !isWithdraw && meta.timedOut && (
+                <div className="agy-parent-msg-note">{dict.parentMsgTimeoutNote}</div>
+              )}
+              {!meta.reply && !active && !isWithdraw && meta.withdrawn && (
+                <div className="agy-parent-msg-note">{dict.parentMsgWithdrawnNote}</div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 type WorkSeg =
   | { kind: 'commentary'; id: string; text: string }
-  | { kind: 'toolGroup'; id: string; tools: TurnRecord['tools'] };
+  | { kind: 'toolGroup'; id: string; tools: TurnRecord['tools'] }
+  | { kind: 'parentMsg'; id: string; tool: TurnRecord['tools'][number]; meta: ParentBridgeMeta };
 
 function WorkBlock({
   workSegs,
@@ -1223,6 +1572,8 @@ function WorkBlock({
                     <ReactMarkdown remarkPlugins={[remarkGfm]} urlTransform={PASSTHROUGH_URL} components={MD_COMPONENTS}>{seg.text}</ReactMarkdown>
                   </div>
                 </div>
+              ) : seg.kind === 'parentMsg' ? (
+                <ParentMessageItem key={seg.id} tool={seg.tool} meta={seg.meta} turnRunning={running} dict={dict} />
               ) : (
                 <ToolGroup key={seg.id} tools={seg.tools} running={running && idx === workSegs.length - 1} dict={dict} />
               )
@@ -1265,7 +1616,12 @@ export default function App() {
 
   const [view, setView] = useState<'detail' | 'list' | 'logs' | 'history'>('detail');
   const [scope, setScope] = useState<'current' | 'all'>('current');
-  const [activeConv, setActiveConv] = useState<{ id: string | null; title: string }>({ id: null, title: '' });
+  const [activeConv, setActiveConv] = useState<{ id: string | null; title: string; cwd?: string; project?: string }>({
+    id: null,
+    title: '',
+    cwd: '',
+    project: ''
+  });
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [draftMode, setDraftMode] = useState(false);
   const [prompt, setPrompt] = useState('');
@@ -1299,9 +1655,22 @@ export default function App() {
     };
     const onActiveConv = (ev: Event) => {
       const detail = (ev as CustomEvent).detail;
-      if (detail && 'id' in detail) {
-        setActiveConv({ id: detail.id || null, title: detail.title || '' });
-        setSelectedTaskId(null);
+      if (detail && ('id' in detail || 'cwd' in detail)) {
+        const nextCwd = String(detail.cwd || '');
+        const nextProject = String(detail.project || '');
+        setActiveConv((prev) => {
+          const prevKey = normalizeProjectKey(prev.cwd) || (prev.project || '').trim().toLowerCase();
+          const nextKey = normalizeProjectKey(nextCwd) || nextProject.trim().toLowerCase();
+          if (prevKey && nextKey && prevKey !== nextKey) {
+            setSelectedTaskId(null);
+          }
+          return {
+            id: detail.id || null,
+            title: detail.title || '',
+            cwd: nextCwd,
+            project: nextProject
+          };
+        });
       }
     };
     const onFileUnsupported = () => {
@@ -1330,7 +1699,10 @@ export default function App() {
       setSnap(next);
       if (next.activeConversation) {
         setActiveConv((prev) =>
-          prev.id === next.activeConversation!.id && prev.title === next.activeConversation!.title
+          prev.id === next.activeConversation!.id &&
+          prev.title === next.activeConversation!.title &&
+          (prev.cwd || '') === (next.activeConversation!.cwd || '') &&
+          (prev.project || '') === (next.activeConversation!.project || '')
             ? prev
             : next.activeConversation!
         );
@@ -1356,19 +1728,37 @@ export default function App() {
     return () => clearInterval(id);
   }, [hasRunning]);
 
-  const isInActiveConv = (t: TaskRecord) => {
+  const activeProjectKey = normalizeProjectKey(activeConv.cwd);
+  const activeProjectName = (activeConv.project || (activeConv.cwd ? baseName(activeConv.cwd) : '')).trim();
+  const activeProjectNameKey = activeProjectName.toLowerCase();
+
+  const isInCurrentProject = (t: TaskRecord) => {
+    const taskCwdKey = normalizeProjectKey(t.cwd);
+    if (activeProjectKey) {
+      if (!taskCwdKey) return false;
+      return taskCwdKey === activeProjectKey || taskCwdKey.startsWith(`${activeProjectKey}/`);
+    }
+    if (activeProjectNameKey) {
+      return baseName(t.cwd).trim().toLowerCase() === activeProjectNameKey;
+    }
+    // Fallback only if Codex workspace cwd/project could not be detected at all
     if (!activeConv.id && !activeConv.title) return true;
     if (activeConv.id && t.parentConversationId && t.parentConversationId === activeConv.id) return true;
     if (activeConv.title && t.parentConversationTitle && t.parentConversationTitle === activeConv.title) return true;
     return false;
   };
 
-  const currentConvCount = useMemo(() => snap.tasks.filter(isInActiveConv).length, [snap.tasks, activeConv.id, activeConv.title]);
+  const currentConvCount = useMemo(
+    () => snap.tasks.filter(isInCurrentProject).length,
+    [snap.tasks, activeProjectKey, activeProjectNameKey, activeConv.id, activeConv.title]
+  );
 
   const visibleTasks = useMemo(() => {
-    if (scope === 'all' || (!activeConv.id && !activeConv.title)) return snap.tasks;
-    return snap.tasks.filter(isInActiveConv);
-  }, [snap.tasks, scope, activeConv.id, activeConv.title]);
+    if (scope === 'all' || (!activeProjectKey && !activeProjectNameKey && !activeConv.id && !activeConv.title)) {
+      return snap.tasks;
+    }
+    return snap.tasks.filter(isInCurrentProject);
+  }, [snap.tasks, scope, activeProjectKey, activeProjectNameKey, activeConv.id, activeConv.title]);
 
   const currentTask: TaskRecord | null = useMemo(() => {
     if (draftMode) return null;
@@ -1583,6 +1973,11 @@ export default function App() {
               {Ico.back}
             </button>
           )}
+          {view === 'detail' && currentTask && (
+            <span className="agy-head-avatar">
+              <SubagentAvatar taskId={currentTask.id} size={18} status={getTaskAvatarStatus(currentTask)} />
+            </span>
+          )}
           <h1 className="pt-subws-title">
             {view === 'list'
               ? `${dict.subagents} (${visibleTasks.length})`
@@ -1689,8 +2084,9 @@ export default function App() {
                       className="pt-subws-scope-btn"
                       aria-pressed={scope === 'current'}
                       onClick={() => setScope('current')}
+                      title={activeConv.cwd || activeProjectName || dict.currentChat}
                     >
-                      {dict.currentChat} ({currentConvCount})
+                      {activeProjectName ? `${activeProjectName} (${currentConvCount})` : `${dict.currentChat} (${currentConvCount})`}
                     </button>
                     <button
                       type="button"
@@ -1720,45 +2116,124 @@ export default function App() {
                         </button>
                       )}
                     </div>
-                  ) : (
-                    <>
-                      {visibleTasks.map((t) => (
-                        <div key={t.id} className="pt-subws-list-card" style={{ padding: '10px 10px 10px 14px' }}>
+                  ) : (() => {
+                    const activeTasks = visibleTasks.filter((t) => t.status === 'running' || Boolean(t.pendingPermission));
+                    const finishedTasks = visibleTasks.filter((t) => t.status !== 'running' && !t.pendingPermission);
+
+                    const renderTaskRow = (t: TaskRecord) => {
+                      const avatarStatus = getTaskAvatarStatus(t);
+                      const isRunning = t.status === 'running';
+                      const isActive = isRunning || Boolean(t.pendingPermission);
+                      const preview = getTaskPreview(t, dict);
+                      const timeLabel = isRunning
+                        ? fmtDuration(t.startedAt, null) || '0s'
+                        : fmtRelativeTime(t.updatedAt || t.finishedAt || t.startedAt, dict);
+
+                      return (
+                        <div key={t.id} className="agy-sub-row" data-state={avatarStatus}>
                           <button
                             type="button"
-                            style={{ minWidth: 0, flex: 1, textAlign: 'left' }}
+                            className="agy-sub-row-main"
                             onClick={() => {
                               setDraftMode(false);
                               setSelectedTaskId(t.id);
                               setView('detail');
                             }}
                           >
-                            <div style={{ fontSize: 14, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {t.title}
+                            <div className="agy-sub-row-avatar">
+                              <SubagentAvatar taskId={t.id} size={26} status={avatarStatus} />
                             </div>
-                            <div style={{ marginTop: 3, fontSize: 13, color: 'var(--muted-foreground)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {t.lastSummary || `${baseName(t.cwd)}  ${fmtTokens(t.usage.totalTokens)} tok  ${dict.turns(t.turns)}`}
+                            <div className="agy-sub-row-body">
+                              <div className="agy-sub-row-top">
+                                <span className="agy-sub-row-name">{t.title}</span>
+                                {scope === 'all' && t.cwd && (
+                                  <span className="agy-sub-row-proj">{baseName(t.cwd)}</span>
+                                )}
+                                {avatarStatus === 'approval' && (
+                                  <span className="agy-sub-row-badge" data-tone="amber">{dict.waitingApprovalBadge}</span>
+                                )}
+                                {avatarStatus === 'question' && (
+                                  <span className="agy-sub-row-badge" data-tone="violet">{dict.waitingReplyBadge}</span>
+                                )}
+                                {avatarStatus === 'failed' && (
+                                  <span className="agy-sub-row-badge" data-tone="error">{dict.failed}</span>
+                                )}
+                                {avatarStatus === 'cancelled' && (
+                                  <span className="agy-sub-row-badge" data-tone="muted">{dict.cancelled}</span>
+                                )}
+                              </div>
+                              <div className="agy-sub-row-preview" data-shimmer={preview.shimmer ? 'true' : 'false'}>
+                                {preview.text}
+                              </div>
                             </div>
                           </button>
-                          <span style={{ fontSize: 13, color: 'var(--muted-foreground)', flex: 'none', fontVariantNumeric: 'tabular-nums' }}>
-                            {fmtRelativeTime(t.updatedAt || t.finishedAt || t.startedAt, dict)}
-                          </span>
-                          <button
-                            type="button"
-                            className="pt-subws-icon-btn"
-                            onClick={async (e) => {
-                              e.stopPropagation();
-                              await api(`/tasks/${encodeURIComponent(t.id)}`, 'DELETE').catch(() => {});
-                              if (selectedTaskId === t.id) setSelectedTaskId(null);
-                            }}
-                            title={dict.deleteSession}
-                          >
-                            {Ico.trash}
-                          </button>
+                          <div className="agy-sub-row-right">
+                            <span className="agy-sub-row-time">
+                              {timeLabel}
+                            </span>
+                            {isActive ? (
+                              <span
+                                className="agy-sub-row-spinner"
+                                data-tone={
+                                  avatarStatus === 'approval'
+                                    ? 'amber'
+                                    : avatarStatus === 'question'
+                                      ? 'violet'
+                                      : 'running'
+                                }
+                                title={dict.runningNoDelete}
+                                aria-label={dict.runningNoDelete}
+                              >
+                                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                                  <circle cx="8" cy="8" r="5.8" stroke="currentColor" strokeOpacity="0.22" strokeWidth="1.6" />
+                                  <path
+                                    d="M13.8 8a5.8 5.8 0 0 0-5.8-5.8"
+                                    stroke="currentColor"
+                                    strokeWidth="1.6"
+                                    strokeLinecap="round"
+                                  />
+                                </svg>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                className="pt-subws-icon-btn agy-sub-row-del"
+                                onClick={async (e) => {
+                                  e.stopPropagation();
+                                  await api(`/tasks/${encodeURIComponent(t.id)}`, 'DELETE').catch(() => {});
+                                  if (selectedTaskId === t.id) setSelectedTaskId(null);
+                                }}
+                                title={dict.deleteSession}
+                              >
+                                {Ico.trash}
+                              </button>
+                            )}
+                          </div>
                         </div>
-                      ))}
-                    </>
-                  )}
+                      );
+                    };
+
+                    return (
+                      <div className="agy-sub-list">
+                        {activeTasks.length > 0 && (
+                          <>
+                            <div className="agy-sub-group-head" data-running="true">
+                              <span>{dict.runningSection} · {activeTasks.length}</span>
+                            </div>
+                            {activeTasks.map(renderTaskRow)}
+                          </>
+                        )}
+                        {finishedTasks.length > 0 && (
+                          <>
+                            <div className="agy-sub-group-head" style={activeTasks.length > 0 ? { marginTop: 6 } : undefined}>
+                              <span>{dict.finishedSection} · {finishedTasks.length}</span>
+                            </div>
+                            {finishedTasks.map(renderTaskRow)}
+                          </>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </>
               )}
 
@@ -1889,7 +2364,36 @@ export default function App() {
                   <div className="pt-subws-summary">
                     <span>{dict.elapsed(fmtDuration(currentTask.startedAt, currentTask.finishedAt) || '0s')}</span>
                     {currentTask.usage.totalTokens > 0 && <span>{fmtTokens(currentTask.usage.totalTokens)} tok</span>}
-                    <span>{currentTask.status === 'running' ? dict.running : currentTask.status === 'failed' ? dict.failed : dict.completed}</span>
+                    {currentTask.status === 'running' ? (
+                      <span
+                        className="agy-summary-live"
+                        data-tone={
+                          currentTask.pendingPermission
+                            ? 'amber'
+                            : currentTask.pendingQuestion?.status === 'waiting'
+                              ? 'violet'
+                              : 'running'
+                        }
+                      >
+                        <span
+                          className="agy-live-dot"
+                          data-tone={
+                            currentTask.pendingPermission
+                              ? 'amber'
+                              : currentTask.pendingQuestion?.status === 'waiting'
+                                ? 'violet'
+                                : 'running'
+                          }
+                        />
+                        {currentTask.pendingPermission
+                          ? dict.waitingApprovalBadge
+                          : currentTask.pendingQuestion?.status === 'waiting'
+                            ? dict.waitingReplyBadge
+                            : dict.running}
+                      </span>
+                    ) : (
+                      <span>{currentTask.status === 'failed' ? dict.failed : currentTask.status === 'cancelled' ? dict.cancelled : dict.completed}</span>
+                    )}
                     {(currentTask.mcpWaiting || 0) > 0 && <span className="pt-subws-effort-pill">{dict.gptWaiting}</span>}
                     {(currentTask.interventionCount || 0) > 0 && <span className="pt-subws-backend-tag">{dict.steeredCount(currentTask.interventionCount || 0)}</span>}
                   </div>
@@ -1906,6 +2410,7 @@ export default function App() {
                     const rawSegs: Array<
                       | { kind: 'text'; id: string; text: string }
                       | { kind: 'toolGroup'; id: string; tools: TurnRecord['tools'] }
+                      | { kind: 'parentMsg'; id: string; tool: TurnRecord['tools'][number]; meta: ParentBridgeMeta }
                     > = [];
                     for (const blk of blocks) {
                       if (blk.type === 'text' && blk.text) {
@@ -1915,9 +2420,14 @@ export default function App() {
                       } else if (blk.type === 'tool' && blk.toolId) {
                         const tool = turn.tools.find((t) => t.id === blk.toolId);
                         if (tool) {
-                          const prev = rawSegs[rawSegs.length - 1];
-                          if (prev && prev.kind === 'toolGroup') prev.tools.push(tool);
-                          else rawSegs.push({ kind: 'toolGroup', id: blk.id, tools: [tool] });
+                          const pbMeta = extractParentBridgeMeta(tool, currentTask.parentMessages);
+                          if (pbMeta) {
+                            rawSegs.push({ kind: 'parentMsg', id: blk.id, tool, meta: pbMeta });
+                          } else {
+                            const prev = rawSegs[rawSegs.length - 1];
+                            if (prev && prev.kind === 'toolGroup') prev.tools.push(tool);
+                            else rawSegs.push({ kind: 'toolGroup', id: blk.id, tools: [tool] });
+                          }
                         }
                       }
                     }

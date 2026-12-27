@@ -24,6 +24,30 @@ export interface FileChangeRecord {
   removed: number;
 }
 
+export interface ParentBridgeMeta {
+  action: 'notify_parent' | 'withdraw_question';
+  message?: string;
+  needReply?: boolean;
+  msgId?: string;
+  replied?: boolean;
+  reply?: string;
+  timedOut?: boolean;
+  withdrawn?: boolean;
+  delivered?: boolean;
+}
+
+export interface ParentMessageRecord {
+  id: string;
+  turn: number;
+  message: string;
+  needReply: boolean;
+  status: 'sent' | 'waiting' | 'pending' | 'answered' | 'withdrawn';
+  reply: string | null;
+  createdAt: number;
+  answeredAt: number | null;
+  withdrawnAt: number | null;
+}
+
 export interface ToolRecord {
   id: string;
   title: string;
@@ -31,6 +55,7 @@ export interface ToolRecord {
   status: string;
   input?: string;
   output?: string;
+  parentBridge?: ParentBridgeMeta;
   fileChanges?: FileChangeRecord[];
   startedAt?: number;
   updatedAt?: number;
@@ -53,7 +78,7 @@ export interface TurnRecord {
   blocks: TimelineBlock[];
   tools: ToolRecord[];
   touchedFiles?: FileChangeRecord[];
-  permissions: Array<{ title: string; decision: string; ts: number }>;
+  permissions: Array<{ title: string; decision: string; resolvedBy?: string; ts: number }>;
   usage: UsageStats | null;
   startedAt: number;
   finishedAt: number | null;
@@ -91,6 +116,8 @@ export interface TaskRecord {
   interventionCount?: number;
   lastIntervention?: string;
   pendingPermission?: PendingPermission | null;
+  pendingQuestion?: ParentMessageRecord | null;
+  parentMessages?: ParentMessageRecord[];
   status: 'running' | 'completed' | 'cancelled' | 'failed';
   startedAt: number;
   updatedAt: number;
@@ -131,7 +158,7 @@ export interface Snapshot {
   currentModeId: string;
   defaultCwd: string;
   projects: string[];
-  activeConversation?: { id: string | null; title: string };
+  activeConversation?: { id: string | null; title: string; cwd?: string; project?: string };
   updateState?: UpdateState;
   tasks: TaskRecord[];
 }

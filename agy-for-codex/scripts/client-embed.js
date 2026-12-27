@@ -303,6 +303,11 @@
       border-radius: 999px;
       background: #4c82fb;
       flex: none;
+      animation: agy-pill-pulse 1.6s ease-in-out infinite;
+    }
+    @keyframes agy-pill-pulse {
+      0%, 100% { opacity: 0.45; transform: scale(0.88); }
+      50% { opacity: 1; transform: scale(1.15); }
     }
     #${BAR_ID} .agy-pill-row-body {
       display: flex;
@@ -764,16 +769,32 @@
     const readCwd = (cur) => {
       const p = cur?.memoizedProps;
       if (!p || typeof p !== 'object') return '';
-      const cand =
-        p.cwd ||
-        p.workspaceRoot ||
-        p.workingDirectory ||
-        p.projectPath ||
-        p.rootPath ||
-        (cur.tag === 10 &&
-          (p.value?.cwd || p.value?.workspaceRoot || p.value?.workingDirectory || p.value?.projectPath || p.value?.rootPath)) ||
-        '';
-      return isAbsPathLike(cand) ? cand : '';
+      const candidates = [
+        p.cwd,
+        p.workspaceRoot,
+        p.workingDirectory,
+        p.projectPath,
+        p.rootPath,
+        p.openFileCwd,
+        p.resolvedCwd,
+        p.currentLocalExecutionCwd,
+        p.pending?.cwd,
+        p.input?.questionPanels?.cwd,
+        p.attachments?.props?.openFileCwd,
+        p.commands?.modes?.resolvedCwd,
+        p.commands?.modes?.currentLocalExecutionCwd,
+        p.cloudMentionContext?.roots?.[0],
+        p.composerContext?.skillLookupRoots?.[0],
+        cur.tag === 10 ? p.value?.cwd : '',
+        cur.tag === 10 ? p.value?.workspaceRoot : '',
+        cur.tag === 10 ? p.value?.workingDirectory : '',
+        cur.tag === 10 ? p.value?.projectPath : '',
+        cur.tag === 10 ? p.value?.rootPath : ''
+      ];
+      for (const cand of candidates) {
+        if (isAbsPathLike(cand)) return cand;
+      }
+      return '';
     };
     if (main) {
       const fk = Object.keys(main).find((k) => k.startsWith('__reactFiber$'));
@@ -808,13 +829,18 @@
           if (realConvId && detectedCwd) break;
         }
       }
-      // 3) Last-resort DFS down from <main> only if ancestor walks found neither
+      // 3) Last-resort DFS down from <main> only if ancestor walks found neither (never enter our own injected UI)
       if ((!realConvId || !detectedCwd) && rootF) {
         const stack = [rootF];
         let visited = 0;
         while (stack.length && visited < 2500) {
           const cur = stack.pop();
           if (!cur) continue;
+          const node = cur.stateNode;
+          if (node && node.nodeType === 1 && (node.id === OVERLAY_ID || node.id === BAR_ID || node.id === SUMMARY_SEC_ID)) {
+            if (cur.sibling) stack.push(cur.sibling);
+            continue;
+          }
           visited++;
           if (!detectedCwd) detectedCwd = readCwd(cur);
           if (!realConvId) acceptCid(readCid(cur));
@@ -854,7 +880,29 @@
 
   const GENERIC_CONV_TITLES = new Set(['', '新对话', '新会话', 'new thread', 'new chat', 'codex', 'chatgpt']);
 
+  function normalizeCwdKey(raw) {
+    if (!raw || typeof raw !== 'string') return '';
+    return raw.trim().replace(/^file:\/\/\/?/i, '').replace(/^\/([A-Za-z]:[\\/])/, '$1').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  }
+
+  function cwdBaseName(raw) {
+    const k = normalizeCwdKey(raw);
+    if (!k) return '';
+    const parts = k.split('/');
+    return parts[parts.length - 1] || k;
+  }
+
   function isTaskInActiveConv(t) {
+    const activeCwdKey = normalizeCwdKey(activeConv.cwd);
+    const taskCwdKey = normalizeCwdKey(t.cwd);
+    if (activeCwdKey) {
+      if (!taskCwdKey) return false;
+      return taskCwdKey === activeCwdKey || taskCwdKey.startsWith(`${activeCwdKey}/`);
+    }
+    const activeProj = (activeConv.project || '').trim().toLowerCase();
+    if (activeProj) {
+      return cwdBaseName(t.cwd) === activeProj;
+    }
     const curId = activeConv.id ? String(activeConv.id).trim() : '';
     const taskConvId = t.parentConversationId ? String(t.parentConversationId).trim() : '';
     if (curId && taskConvId) {
@@ -1164,6 +1212,42 @@
     }
   }
 
+  const delayedPermAlertTimers = new Map();
+
+  function fireApprovalAlertForTasks(alertTasks) {
+    if (!alertTasks || alertTasks.length === 0) return;
+    const soundPlayed = playApprovalChime();
+    const shouldNotifyOs =
+      typeof Notification !== 'undefined' &&
+      Notification.permission === 'granted' &&
+      (document.hidden || !document.hasFocus() || !isGeminiPanelVisible());
+    if (shouldNotifyOs) {
+      const first = alertTasks[0];
+      const perm = first.pendingPermission;
+      const body =
+        alertTasks.length > 1
+          ? tr(
+              `${first.title || 'Gemini'} 等 ${alertTasks.length} 个子代理等待授权`,
+              `${first.title || 'Gemini'} and ${alertTasks.length - 1} more need approval`
+            )
+          : `${first.title || 'Gemini'}：${perm?.title || tr('请求执行操作', 'Action requires approval')}`;
+      try {
+        const n = new Notification(tr('Gemini 需要授权', 'Gemini needs approval'), {
+          body,
+          tag: `agy-perm-${perm?.id || Date.now()}`,
+          silent: soundPlayed
+        });
+        n.onclick = () => {
+          try {
+            window.focus();
+          } catch {}
+          openInNativeRightPanel(first.id);
+          n.close();
+        };
+      } catch {}
+    }
+  }
+
   function syncApprovalBadgesAndAlerts() {
     const pendingTasks = tasks.filter((t) => Boolean(t.pendingPermission));
     const count = pendingTasks.length;
@@ -1193,6 +1277,15 @@
     if (toggleBtn) syncCornerBadgeOn(toggleBtn, count);
     if (geminiTab) syncCornerBadgeOn(geminiTab, count);
 
+    // Cancel any delayed chime timers for permissions that have already been resolved (e.g. by Codex)
+    const activePermIds = new Set(pendingTasks.map((t) => t.pendingPermission?.id).filter(Boolean));
+    for (const [pid, timerId] of delayedPermAlertTimers.entries()) {
+      if (!activePermIds.has(pid)) {
+        clearTimeout(timerId);
+        delayedPermAlertTimers.delete(pid);
+      }
+    }
+
     // 3) One-shot sound + OS desktop notification ONLY when a brand-new permission request appears
     if (!permsHydrated) {
       for (const t of pendingTasks) {
@@ -1202,51 +1295,37 @@
       return;
     }
 
-    const newlyPending = [];
+    const immediateAlert = [];
+    const delayedAlert = [];
     for (const t of pendingTasks) {
       const pid = t.pendingPermission?.id;
       if (pid && !seenPermIds.has(pid)) {
         seenPermIds.add(pid);
-        newlyPending.push(t);
+        // For MCP-managed subagents, give Codex a brief 3.5s window to review & resolve before chiming
+        if (t.source === 'mcp') delayedAlert.push(t);
+        else immediateAlert.push(t);
       }
     }
     if (seenPermIds.size > 200) {
-      const keep = new Set(pendingTasks.map((t) => t.pendingPermission?.id).filter(Boolean));
       seenPermIds.clear();
-      for (const id of keep) seenPermIds.add(id);
+      for (const id of activePermIds) seenPermIds.add(id);
     }
 
-    if (newlyPending.length > 0) {
-      const soundPlayed = playApprovalChime();
-      const shouldNotifyOs =
-        typeof Notification !== 'undefined' &&
-        Notification.permission === 'granted' &&
-        (document.hidden || !document.hasFocus() || !isGeminiPanelVisible());
-      if (shouldNotifyOs) {
-        const first = newlyPending[0];
-        const perm = first.pendingPermission;
-        const body =
-          newlyPending.length > 1
-            ? tr(
-                `${first.title || 'Gemini'} 等 ${newlyPending.length} 个子代理等待授权`,
-                `${first.title || 'Gemini'} and ${newlyPending.length - 1} more need approval`
-              )
-            : `${first.title || 'Gemini'}：${perm?.title || tr('请求执行操作', 'Action requires approval')}`;
-        try {
-          const n = new Notification(tr('Gemini 需要授权', 'Gemini needs approval'), {
-            body,
-            tag: `agy-perm-${perm?.id || Date.now()}`,
-            silent: soundPlayed
-          });
-          n.onclick = () => {
-            try {
-              window.focus();
-            } catch {}
-            openInNativeRightPanel(first.id);
-            n.close();
-          };
-        } catch {}
-      }
+    if (immediateAlert.length > 0) {
+      fireApprovalAlertForTasks(immediateAlert);
+    }
+
+    for (const t of delayedAlert) {
+      const pid = t.pendingPermission?.id;
+      if (!pid || delayedPermAlertTimers.has(pid)) continue;
+      const timerId = setTimeout(() => {
+        delayedPermAlertTimers.delete(pid);
+        const stillPending = tasks.filter((item) => item.pendingPermission?.id === pid);
+        if (stillPending.length > 0) {
+          fireApprovalAlertForTasks(stillPending);
+        }
+      }, 3500);
+      delayedPermAlertTimers.set(pid, timerId);
     }
   }
 

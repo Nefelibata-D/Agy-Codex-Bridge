@@ -286,17 +286,39 @@ export class AgyAcpManager extends EventEmitter {
 
   #captureSessionMetadata(result) {
     if (!result || typeof result !== 'object') return;
-    if (Array.isArray(result?.models?.availableModels)) {
+    if (Array.isArray(result?.models?.availableModels) && result.models.availableModels.length > 0) {
       this.availableModels = result.models.availableModels;
-      this.currentModelId = result.models.currentModelId || this.currentModelId;
     }
-    if (Array.isArray(result?.modes?.availableModes)) {
+    if (result?.models?.currentModelId) {
+      this.currentModelId = result.models.currentModelId;
+    }
+    if (Array.isArray(result?.modes?.availableModes) && result.modes.availableModes.length > 0) {
       this.availableModes = result.modes.availableModes;
-      this.currentModeId = result.modes.currentModeId || this.currentModeId;
     }
-    if (Array.isArray(result?.configOptions)) {
+    if (result?.modes?.currentModeId) {
+      this.currentModeId = result.modes.currentModeId;
+    }
+    if (Array.isArray(result?.configOptions) && result.configOptions.length > 0) {
       this.configOptions = result.configOptions;
     }
+  }
+
+  #resolveValidModel(preferred) {
+    const models = Array.isArray(this.availableModels) ? this.availableModels : [];
+    const pref = preferred && preferred !== 'default' ? String(preferred).trim() : '';
+    if (models.length > 0) {
+      if (pref && models.some((m) => m.modelId === pref)) return pref;
+      if (this.currentModelId && models.some((m) => m.modelId === this.currentModelId)) {
+        return this.currentModelId;
+      }
+      return (
+        models.find((m) => /neon-high/i.test(m.modelId))?.modelId ||
+        models.find((m) => /neon-medium/i.test(m.modelId))?.modelId ||
+        models.find((m) => /^gemini/i.test(m.modelId) && !/orchestrator/i.test(m.modelId))?.modelId ||
+        models[0].modelId
+      );
+    }
+    return pref || this.currentModelId || '';
   }
 
   #handleMessage(msg) {
@@ -333,21 +355,8 @@ export class AgyAcpManager extends EventEmitter {
       const task = taskId ? this.tasks.get(taskId) : null;
       const tc = params.toolCall || {};
       const title = tc.title || tc.name || tc.kind || '权限请求';
-      const rawObj =
-        tc.rawInput && typeof tc.rawInput === 'object'
-          ? tc.rawInput
-          : typeof tc.rawInput === 'string'
-            ? (() => {
-                try {
-                  return JSON.parse(tc.rawInput);
-                } catch {
-                  return null;
-                }
-              })()
-            : null;
-      const isInternalParentBridgeTool =
-        rawObj?.ServerName === 'parent_bridge' &&
-        (rawObj?.ToolName === 'notify_parent' || rawObj?.ToolName === 'withdraw_question');
+      const pbCall = parseParentBridgeToolCall(tc.rawInput, title, task?.source === 'mcp');
+      const isInternalParentBridgeTool = Boolean(pbCall);
       const shouldAutoApprove = task?.mode === 'auto' || isInternalParentBridgeTool;
 
       const rawInputStr = tc.rawInput
@@ -358,7 +367,13 @@ export class AgyAcpManager extends EventEmitter {
       const targetText = String(rawInputStr || title).trim();
 
       if (shouldAutoApprove) {
-        const chosen = options.find((o) => o.kind === 'allow_once' || o.kind === 'allow_always') || options[0];
+        const chosen =
+          options.find(
+            (o) =>
+              o.kind === 'allow_once' ||
+              o.kind === 'allow_always' ||
+              /^allow/i.test(String(o.optionId || ''))
+          ) || options[0];
         if (task) {
           const decision = chosen?.name || chosen?.optionId || 'auto';
           if (!isInternalParentBridgeTool) {
@@ -408,9 +423,10 @@ export class AgyAcpManager extends EventEmitter {
           createdAt: perm.createdAt
         };
         task.lastSummary = `等待审核: ${title}`;
-        this.#pushTaskLog(task, 'perm', `等待用户审核: ${title}`);
+        this.#pushTaskLog(task, 'perm', `等待审核: ${title}`);
         task.updatedAt = Date.now();
         this.#emitChange(task);
+        this.#notifyWaiters(task.id, 'permission');
       }
       return;
     }
@@ -488,14 +504,17 @@ export class AgyAcpManager extends EventEmitter {
         turn.output += textChunk;
         this.#appendBlock(turn, 'text', textChunk);
         task.output = task.timeline.map((t) => t.output).filter(Boolean).join('\n\n---\n\n');
-        task.lastSummary = tailLine(turn.output);
+        const plain = stripMarkdownFirstLine(extractTurnFinalText(turn) || turn.output);
+        if (plain) task.lastSummary = plain;
       }
     } else if (kind === 'agent_thought_chunk' || kind === 'thought_chunk') {
       if (textChunk) {
         turn.thought += textChunk;
         this.#appendBlock(turn, 'thought', textChunk);
         task.thought = turn.thought;
-        task.lastSummary = `思考中: ${tailLine(turn.thought)}`;
+        if (!turn.output && (!turn.tools || turn.tools.length === 0)) {
+          task.lastSummary = '思考中…';
+        }
       }
     } else if (kind === 'tool_call' || kind === 'tool_call_update') {
       const toolId = u.toolCallId || u.id || `tool-${turn.tools.length + 1}`;
@@ -503,24 +522,42 @@ export class AgyAcpManager extends EventEmitter {
       const title = u.title || u.name || u.kind || '工具调用';
       const status = u.status || (kind === 'tool_call' ? 'running' : 'completed');
       const rawInput = u.rawInput ? truncateJson(u.rawInput, 500) : '';
-      const rawOutput = u.rawOutput
-        ? truncateJson(u.rawOutput, 800)
+      const rawOutputFull = u.rawOutput
+        ? typeof u.rawOutput === 'string'
+          ? u.rawOutput
+          : (() => {
+              try {
+                return JSON.stringify(u.rawOutput);
+              } catch {
+                return '';
+              }
+            })()
         : Array.isArray(u.content)
           ? u.content
               .map((c) => (typeof c === 'string' ? c : c?.content?.text || c?.text || ''))
               .filter(Boolean)
               .join('\n')
-              .slice(0, 800)
           : '';
+      const rawOutput = rawOutputFull.length > 800 ? rawOutputFull.slice(0, 800) + '…' : rawOutputFull;
+      const parsedPbIn = parseParentBridgeToolCall(u.rawInput, title, task?.source === 'mcp');
+      const parsedPbOut = parseParentBridgeOutput(rawOutputFull);
       const extractedChanges = extractFileChangesFromToolUpdate(u);
       if (entry) {
         entry.status = status;
         if (u.title) entry.title = u.title;
         if (rawInput) entry.input = rawInput;
         if (rawOutput) entry.output = rawOutput;
+        if (parsedPbIn || entry.parentBridge) {
+          entry.parentBridge = {
+            ...(entry.parentBridge || {}),
+            ...(parsedPbIn || {}),
+            ...(parsedPbOut || {})
+          };
+        }
         if (extractedChanges.length) entry.fileChanges = extractedChanges;
         entry.updatedAt = Date.now();
       } else {
+        const parentBridge = parsedPbIn ? { ...parsedPbIn, ...(parsedPbOut || {}) } : null;
         entry = {
           id: toolId,
           title,
@@ -528,6 +565,7 @@ export class AgyAcpManager extends EventEmitter {
           status,
           input: rawInput,
           output: rawOutput,
+          ...(parentBridge ? { parentBridge } : {}),
           ...(extractedChanges.length ? { fileChanges: extractedChanges } : {}),
           startedAt: Date.now(),
           updatedAt: Date.now()
@@ -538,8 +576,14 @@ export class AgyAcpManager extends EventEmitter {
       if (extractedChanges.length) {
         turn.touchedFiles = mergeTurnTouchedFiles(turn.tools);
       }
-      task.lastSummary = `${entry.title} (${entry.status})`;
-      this.#pushTaskLog(task, 'tool', `${entry.title} [${entry.status}]`);
+      if (entry.parentBridge) {
+        const pbSummary = formatParentBridgeSummary(entry.parentBridge, entry.status);
+        task.lastSummary = pbSummary;
+        this.#pushTaskLog(task, 'tool', `${pbSummary} [${entry.status}]`);
+      } else {
+        task.lastSummary = `${entry.title} (${entry.status})`;
+        this.#pushTaskLog(task, 'tool', `${entry.title} [${entry.status}]`);
+      }
     } else if (kind === 'plan' && Array.isArray(u.entries)) {
       task.plan = u.entries.map((e) => ({
         content: e.content || '',
@@ -862,13 +906,30 @@ export class AgyAcpManager extends EventEmitter {
     return this.globalLogs;
   }
 
-  async warmupMetadata() {
+  async warmupMetadata({ maxAttempts = 6 } = {}) {
     await this.ensureReady();
     if (this.availableModels.length > 0) return this.getSnapshot();
-    const probe = await this.#request('session/new', { cwd: this.defaultCwd, mcpServers: [] });
-    this.#captureSessionMetadata(probe);
-    if (probe?.sessionId) {
-      await this.#request('session/close', { sessionId: probe.sessionId }).catch(() => {});
+    if (this.warmupPromise) {
+      await this.warmupPromise;
+      return this.getSnapshot();
+    }
+    this.warmupPromise = (async () => {
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        if (this.availableModels.length > 0) break;
+        const probe = await this.#request('session/new', { cwd: this.defaultCwd, mcpServers: [] }).catch(() => null);
+        this.#captureSessionMetadata(probe);
+        if (probe?.sessionId) {
+          await this.#request('session/close', { sessionId: probe.sessionId }).catch(() => {});
+        }
+        if (this.availableModels.length > 0) break;
+        const delayMs = Math.min(2000, 400 + attempt * 400);
+        await new Promise((r) => setTimeout(r, delayMs));
+      }
+    })();
+    try {
+      await this.warmupPromise;
+    } finally {
+      this.warmupPromise = null;
     }
     return this.getSnapshot();
   }
@@ -1059,25 +1120,44 @@ export class AgyAcpManager extends EventEmitter {
       task.needsLoad = false;
     }
 
+    const errors = [];
     if (model) {
-      await this.#request('session/set_model', { sessionId: task.sessionId, modelId: model }, task).catch(async () => {
-        await this.#request('session/set_config_option', { sessionId: task.sessionId, configId: 'model', value: model }, task);
-      });
-      task.model = model;
+      const validModel = this.#resolveValidModel(model);
+      if (validModel) {
+        try {
+          await this.#request('session/set_model', { sessionId: task.sessionId, modelId: validModel }, task).catch(async () => {
+            await this.#request('session/set_config_option', { sessionId: task.sessionId, configId: 'model', value: validModel }, task);
+          });
+          task.model = validModel;
+        } catch (err) {
+          errors.push(`model(${validModel}): ${err.message}`);
+        }
+      }
     }
     if (mode) {
-      await this.#request('session/set_mode', { sessionId: task.sessionId, modeId: mode }, task).catch(async () => {
-        await this.#request('session/set_config_option', { sessionId: task.sessionId, configId: 'mode', value: mode }, task);
-      });
-      task.mode = mode;
+      try {
+        await this.#request('session/set_mode', { sessionId: task.sessionId, modeId: mode }, task).catch(async () => {
+          await this.#request('session/set_config_option', { sessionId: task.sessionId, configId: 'mode', value: mode }, task);
+        });
+        task.mode = mode;
+      } catch (err) {
+        errors.push(`mode(${mode}): ${err.message}`);
+      }
     }
     if (thoughtLevel) {
-      await this.#request(
-        'session/set_config_option',
-        { sessionId: task.sessionId, configId: 'thought_level', value: thoughtLevel },
-        task
-      );
-      task.thoughtLevel = thoughtLevel;
+      try {
+        await this.#request(
+          'session/set_config_option',
+          { sessionId: task.sessionId, configId: 'thought_level', value: thoughtLevel },
+          task
+        );
+        task.thoughtLevel = thoughtLevel;
+      } catch (err) {
+        errors.push(`thought_level(${thoughtLevel}): ${err.message}`);
+      }
+    }
+    if (errors.length > 0) {
+      this.#pushTaskLog(task, 'warn', `Config update partial: ${errors.join('; ')}`);
     }
 
     task.updatedAt = Date.now();
@@ -1087,6 +1167,7 @@ export class AgyAcpManager extends EventEmitter {
 
   async startTask({
     prompt,
+    name,
     title,
     cwd,
     additionalDirectories,
@@ -1126,28 +1207,38 @@ export class AgyAcpManager extends EventEmitter {
           : '';
       const appendParts = [progressDirective, parentBridgeDirective, systemPromptAppend ? String(systemPromptAppend) : ''].filter(Boolean);
       newParams._meta = { antigravity: { systemPrompt: { append: appendParts.join('\n\n') } } };
-      const created = await this.#request('session/new', newParams);
-      activeSessionId = created.sessionId;
+      if (this.availableModels.length === 0) {
+        await this.warmupMetadata({ maxAttempts: 5 }).catch(() => {});
+      }
+      let created = await this.#request('session/new', newParams);
       this.#captureSessionMetadata(created);
+      // Cold-start guard: if agy acp returned a session before its model catalog finished booting,
+      // wait briefly for models and recreate a clean session so executor has a valid model.
+      if (this.availableModels.length === 0 && !created?.models?.currentModelId) {
+        if (created?.sessionId) {
+          await this.#request('session/close', { sessionId: created.sessionId }).catch(() => {});
+        }
+        await this.warmupMetadata({ maxAttempts: 6 }).catch(() => {});
+        created = await this.#request('session/new', newParams);
+        this.#captureSessionMetadata(created);
+      }
+      activeSessionId = created.sessionId;
     } else if (task?.needsLoad) {
       await this.#request('session/load', { sessionId: activeSessionId, cwd: workdir, mcpServers: taskMcpServers }, task).catch(() => {});
       task.needsLoad = false;
     }
 
     const now = Date.now();
-    const resolvedModel =
-      model ||
-      this.currentModelId ||
-      this.availableModels.find((m) => /neon-medium/i.test(m.modelId))?.modelId ||
-      this.availableModels[0]?.modelId ||
-      'gemini-4-neon-medium';
+    const resolvedModel = this.#resolveValidModel(model);
 
     if (!task) {
       const id = pendingTaskId;
+      const customLabel = String(name || title || '').replace(/\s+/g, ' ').trim();
+      const derivedLabel = customLabel || stripMarkdownFirstLine(prompt) || prompt.trim().split('\n')[0];
       task = {
         id,
         sessionId: activeSessionId,
-        title: (title || prompt.trim().split('\n')[0]).slice(0, 60),
+        title: derivedLabel.slice(0, 60),
         prompt: prompt.trim(),
         cwd: workdir,
         additionalDirectories: Array.isArray(additionalDirectories) ? additionalDirectories : [],
@@ -1209,9 +1300,10 @@ export class AgyAcpManager extends EventEmitter {
     });
     this.#emitChange(task);
 
-    const effectiveModel = model || (task.model && task.model !== 'default' ? task.model : resolvedModel);
+    const effectiveModel = this.#resolveValidModel(model || (task.model && task.model !== 'default' ? task.model : resolvedModel));
+    if (effectiveModel) task.model = effectiveModel;
     await this.setTaskConfig(task.id, {
-      model: effectiveModel,
+      model: effectiveModel || undefined,
       mode: mode || undefined,
       thoughtLevel: thoughtLevel || undefined
     }).catch((err) => {
@@ -1260,12 +1352,22 @@ export class AgyAcpManager extends EventEmitter {
         }
         if (task.runSeq === mySeq && !task.steering && task.status === 'running') {
           this.#clearTaskWaiters(task.id, 'done');
-          task.status = res?.stopReason === 'cancelled' ? 'cancelled' : 'completed';
+          const rawFinal = (extractTurnFinalText(turn) || turn.output || '').trim();
+          const isExecutorFailure =
+            (turn.tools?.length || 0) === 0 && /^⚠️?\s*failed to construct executor:/i.test(rawFinal);
+          if (isExecutorFailure) {
+            task.status = 'failed';
+            task.error = rawFinal;
+            task.lastSummary = stripMarkdownFirstLine(rawFinal) || '出错';
+          } else {
+            task.status = res?.stopReason === 'cancelled' ? 'cancelled' : 'completed';
+            task.lastSummary =
+              task.status === 'cancelled'
+                ? '已取消'
+                : stripMarkdownFirstLine(rawFinal) || '已完成';
+          }
           task.finishedAt = turn.finishedAt;
           task.updatedAt = task.finishedAt;
-          if (!task.lastSummary || task.lastSummary === '已派发给 Gemini 子代理...' || task.lastSummary === '插话纠偏中…') {
-            task.lastSummary = tailLine(turn.output) || '已完成';
-          }
           this.#emitChange(task);
           this.#notifyWaiters(task.id, 'done');
         }
@@ -1393,10 +1495,22 @@ export class AgyAcpManager extends EventEmitter {
         }
         if (task.runSeq === mySeq && !task.steering && task.status === 'running') {
           this.#clearTaskWaiters(task.id, 'done');
-          task.status = res?.stopReason === 'cancelled' ? 'cancelled' : 'completed';
+          const rawFinal = (extractTurnFinalText(turn) || turn.output || '').trim();
+          const isExecutorFailure =
+            (turn.tools?.length || 0) === 0 && /^⚠️?\s*failed to construct executor:/i.test(rawFinal);
+          if (isExecutorFailure) {
+            task.status = 'failed';
+            task.error = rawFinal;
+            task.lastSummary = stripMarkdownFirstLine(rawFinal) || '出错';
+          } else {
+            task.status = res?.stopReason === 'cancelled' ? 'cancelled' : 'completed';
+            task.lastSummary =
+              task.status === 'cancelled'
+                ? '已取消'
+                : stripMarkdownFirstLine(rawFinal) || '已完成';
+          }
           task.finishedAt = turn.finishedAt;
           task.updatedAt = task.finishedAt;
-          task.lastSummary = tailLine(turn.output) || '已完成';
           this.#emitChange(task);
           this.#notifyWaiters(task.id, 'done');
         }
@@ -1424,7 +1538,7 @@ export class AgyAcpManager extends EventEmitter {
   async waitTask(taskId, timeoutMs = 120000) {
     const task = this.tasks.get(taskId);
     if (!task) throw new Error(`Unknown task: ${taskId}`);
-    if ((task.status !== 'running' && !task.steering) || this.getPendingQuestion(task)) {
+    if ((task.status !== 'running' && !task.steering) || this.getPendingQuestion(task) || task.pendingPermission) {
       return this.serializeTask(task);
     }
 
@@ -1434,12 +1548,9 @@ export class AgyAcpManager extends EventEmitter {
     let deadline = Date.now() + timeoutMs;
     try {
       while ((task.status === 'running' || task.steering) && Date.now() < deadline) {
-        if (this.getPendingQuestion(task)) break;
+        if (this.getPendingQuestion(task) || task.pendingPermission) break;
         if ((task.interventionCount || 0) > seenInterventions) {
           seenInterventions = task.interventionCount || 0;
-          deadline = Date.now() + timeoutMs;
-        }
-        if (task.pendingPermission) {
           deadline = Date.now() + timeoutMs;
         }
         const remaining = Math.max(50, deadline - Date.now());
@@ -1459,7 +1570,9 @@ export class AgyAcpManager extends EventEmitter {
       targets = requested.map((id) => this.tasks.get(id)).filter(Boolean);
       if (targets.length === 0) throw new Error(`No matching tasks found: ${requested.join(', ')}`);
     } else {
-      targets = [...this.tasks.values()].filter((t) => t.status === 'running' || Boolean(this.getPendingQuestion(t)));
+      targets = [...this.tasks.values()].filter(
+        (t) => t.status === 'running' || Boolean(this.getPendingQuestion(t)) || Boolean(t.pendingPermission)
+      );
     }
     if (targets.length === 0) {
       return { wokenBy: 'none', tasks: [] };
@@ -1467,13 +1580,23 @@ export class AgyAcpManager extends EventEmitter {
 
     const targetIds = new Set(targets.map((t) => t.id));
     const findReady = () =>
-      targets.filter((t) => (!t.steering && t.status !== 'running') || Boolean(this.getPendingQuestion(t)));
+      targets.filter(
+        (t) =>
+          (!t.steering && t.status !== 'running') ||
+          Boolean(this.getPendingQuestion(t)) ||
+          Boolean(t.pendingPermission)
+      );
+    const classifyWake = (readyList) =>
+      readyList.some((t) => Boolean(t.pendingPermission))
+        ? 'permission'
+        : readyList.some((t) => Boolean(this.getPendingQuestion(t)))
+          ? 'question'
+          : 'completed';
 
     let ready = findReady();
     if (ready.length > 0) {
-      const hasQuestion = ready.some((t) => Boolean(this.getPendingQuestion(t)));
       return {
-        wokenBy: hasQuestion ? 'question' : 'completed',
+        wokenBy: classifyWake(ready),
         tasks: ready.map((t) => this.serializeTask(t))
       };
     }
@@ -1490,14 +1613,10 @@ export class AgyAcpManager extends EventEmitter {
       while (Date.now() < deadline) {
         ready = findReady();
         if (ready.length > 0) {
-          const hasQuestion = ready.some((t) => Boolean(this.getPendingQuestion(t)));
           return {
-            wokenBy: hasQuestion ? 'question' : 'completed',
+            wokenBy: classifyWake(ready),
             tasks: ready.map((t) => this.serializeTask(t))
           };
-        }
-        if (runningTargets.some((t) => t.pendingPermission)) {
-          deadline = Date.now() + waitMs;
         }
         const remaining = Math.max(50, deadline - Date.now());
         await new Promise((resolve) => {
@@ -1528,18 +1647,19 @@ export class AgyAcpManager extends EventEmitter {
     }
   }
 
-  resolvePermission(permId, optionId = null) {
+  resolvePermission(permId, optionId = null, { resolvedBy = 'ui' } = {}) {
     const perm = this.pendingPermissions.get(permId);
     if (!perm) throw new Error(`Unknown or expired permission: ${permId}`);
     this.pendingPermissions.delete(permId);
     const task = perm.taskId ? this.tasks.get(perm.taskId) : null;
     const chosen = optionId ? perm.options.find((o) => o.optionId === optionId) : null;
+    const actor = resolvedBy === 'codex' ? 'codex' : 'ui';
     if (task) {
       if (task.pendingPermission?.id === permId) task.pendingPermission = null;
       const turn = this.#currentTurn(task);
       const decision = chosen?.name || chosen?.optionId || 'cancelled';
-      turn.permissions.push({ title: perm.title, decision, ts: Date.now() });
-      this.#pushTaskLog(task, 'perm', `${perm.title} -> ${decision}`);
+      turn.permissions.push({ title: perm.title, decision, resolvedBy: actor, ts: Date.now() });
+      this.#pushTaskLog(task, 'perm', `${perm.title} -> ${decision} (${actor})`);
       task.lastSummary = chosen ? `已审核: ${decision}` : '已跳过审核';
       task.updatedAt = Date.now();
       this.#emitChange(task);
@@ -1554,7 +1674,75 @@ export class AgyAcpManager extends EventEmitter {
       },
       task
     );
-    return { ok: true, permId, optionId: chosen?.optionId || null };
+    return { ok: true, permId, optionId: chosen?.optionId || null, decision: chosen?.name || chosen?.optionId || 'cancelled', resolvedBy: actor };
+  }
+
+  resolveTaskPermission(taskId, { permId = null, decision = null, optionId = null, resolvedBy = 'codex' } = {}) {
+    const task = this.tasks.get(taskId);
+    if (!task) throw new Error(`Unknown task: ${taskId}`);
+    const activePerm = permId
+      ? this.pendingPermissions.get(permId) || (task.pendingPermission?.id === permId ? this.pendingPermissions.get(task.pendingPermission.id) : null)
+      : task.pendingPermission?.id
+        ? this.pendingPermissions.get(task.pendingPermission.id)
+        : null;
+    if (!activePerm || (activePerm.taskId && activePerm.taskId !== task.id)) {
+      return {
+        ok: true,
+        alreadyResolved: true,
+        permId: permId || null,
+        task: this.serializeTask(task)
+      };
+    }
+
+    const opts = Array.isArray(activePerm.options) ? activePerm.options : [];
+    let targetOptionId = null;
+    if (optionId) {
+      const exact = opts.find((o) => o.optionId === optionId);
+      if (!exact) {
+        throw new Error(`Invalid optionId "${optionId}". Available: ${opts.map((o) => o.optionId).join(', ') || 'none'}`);
+      }
+      targetOptionId = exact.optionId;
+    } else if (decision) {
+      const d = String(decision).toLowerCase().trim();
+      if (d === 'cancel' || d === 'skip') {
+        targetOptionId = null;
+      } else if (d === 'allow_once' || d === 'allow') {
+        const hit =
+          opts.find((o) => o.kind === 'allow_once') ||
+          opts.find((o) => /allow.*once/i.test(`${o.kind} ${o.optionId} ${o.name}`)) ||
+          opts.find((o) => o.kind === 'allow_always' || /^allow/i.test(String(o.optionId || ''))) ||
+          opts[0];
+        targetOptionId = hit ? hit.optionId : null;
+      } else if (d === 'allow_always') {
+        const hit =
+          opts.find((o) => o.kind === 'allow_always') ||
+          opts.find((o) => /allow.*always/i.test(`${o.kind} ${o.optionId} ${o.name}`)) ||
+          opts.find((o) => o.kind === 'allow_once' || /^allow/i.test(String(o.optionId || ''))) ||
+          opts[0];
+        targetOptionId = hit ? hit.optionId : null;
+      } else if (d === 'deny_always' || d === 'reject_always') {
+        const hit =
+          opts.find((o) => o.kind === 'reject_always') ||
+          opts.find((o) => /(reject|deny).*always/i.test(`${o.kind} ${o.optionId} ${o.name}`)) ||
+          opts.find((o) => o.kind === 'reject_once' || /reject|deny/i.test(`${o.kind} ${o.optionId} ${o.name}`));
+        targetOptionId = hit ? hit.optionId : null;
+      } else if (d === 'deny' || d === 'deny_once' || d === 'reject' || d === 'reject_once') {
+        const hit =
+          opts.find((o) => o.kind === 'reject_once') ||
+          opts.find((o) => /(reject|deny).*once/i.test(`${o.kind} ${o.optionId} ${o.name}`)) ||
+          opts.find((o) => /reject|deny/i.test(`${o.kind} ${o.optionId} ${o.name}`));
+        targetOptionId = hit ? hit.optionId : null;
+      } else {
+        throw new Error(`Unsupported permission decision: ${decision}`);
+      }
+    }
+
+    const resolved = this.resolvePermission(activePerm.id, targetOptionId, { resolvedBy });
+    return {
+      ...resolved,
+      alreadyResolved: false,
+      task: this.serializeTask(task)
+    };
   }
 
   async cancelTask(taskId) {
@@ -1585,13 +1773,140 @@ export class AgyAcpManager extends EventEmitter {
   }
 }
 
-function tailLine(text) {
+function extractTurnFinalText(turn) {
+  if (!turn) return '';
+  const blocks = Array.isArray(turn.blocks) ? turn.blocks : [];
+  const trailing = [];
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const b = blocks[i];
+    if (b?.type === 'thought') continue;
+    if (b?.type === 'text' && typeof b.text === 'string') {
+      trailing.unshift(b.text);
+    } else {
+      break;
+    }
+  }
+  const joined = trailing.join('').trim();
+  return joined || (typeof turn.output === 'string' ? turn.output.trim() : '');
+}
+
+function stripMarkdownFirstLine(text, maxLen = 140) {
   if (!text) return '';
-  const lines = text
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean);
-  return (lines[lines.length - 1] || '').slice(0, 90);
+  const lines = String(text).replace(/\r\n?/g, '\n').split('\n');
+  let picked = '';
+  for (const raw of lines) {
+    const t = raw.trim();
+    if (!t) continue;
+    if (/^```/.test(t) || /^[-*_]{3,}$/.test(t)) continue;
+    picked = t;
+    break;
+  }
+  if (!picked) return '';
+  let s = picked
+    .replace(/^#{1,6}\s+/, '')
+    .replace(/^(?:>\s*)+/, '')
+    .replace(/^\s*(?:[-*+•]\s+(?:\[[ xX]\]\s+)?|\d+[.)、]\s+)/, '')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*$/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/~~([^~]+)~~/g, '$1')
+    .replace(/(^|[^\w])\*([^*\s][^*]*?)\*(?=[^\w]|$)/g, '$1$2')
+    .replace(/(^|[^\w])_([^_\s][^_]*?)_(?=[^\w]|$)/g, '$1$2')
+    .replace(/<\/?[a-z][^>]*>/gi, '')
+    .replace(/[*`]+/g, '')
+    .replace(/[ \t]+/g, ' ')
+    .trim();
+  if (!s) return '';
+  return s.length > maxLen ? `${s.slice(0, maxLen - 1)}…` : s;
+}
+
+const PARENT_BRIDGE_SERVER_RE = /^parent[_-]bridge(?:_[a-z0-9-]+)?$/i;
+const PARENT_BRIDGE_TOOL_TITLE_RE =
+  /^(?:MCP\s+Tool\s+)?(?:mcp_)?(?:parent[_-]bridge(?:_[a-z0-9-]+)?[_./:])?(notify_parent|withdraw_question)$/i;
+
+function parseJsonSafe(val) {
+  if (!val) return null;
+  if (typeof val === 'object') return val;
+  if (typeof val !== 'string') return null;
+  try {
+    return JSON.parse(val);
+  } catch {
+    return null;
+  }
+}
+
+function parseParentBridgeToolCall(rawInput, title = '', allowBareTitle = false) {
+  const obj = parseJsonSafe(rawInput);
+  if (obj && typeof obj === 'object') {
+    const serverName = String(obj.ServerName || obj.serverName || '').trim();
+    const toolName = String(obj.ToolName || obj.toolName || '').trim();
+    if (serverName || toolName) {
+      if (
+        PARENT_BRIDGE_SERVER_RE.test(serverName) &&
+        (toolName === 'notify_parent' || toolName === 'withdraw_question')
+      ) {
+        const args =
+          obj.Arguments && typeof obj.Arguments === 'object'
+            ? obj.Arguments
+            : obj.arguments && typeof obj.arguments === 'object'
+              ? obj.arguments
+              : {};
+        return {
+          action: toolName,
+          message: typeof args.message === 'string' ? args.message.slice(0, 4000) : '',
+          needReply: args.needReply === true,
+          msgId: typeof args.msgId === 'string' ? args.msgId : ''
+        };
+      }
+      return null;
+    }
+  }
+  if (allowBareTitle) {
+    const m = String(title || '').trim().match(PARENT_BRIDGE_TOOL_TITLE_RE);
+    if (m) {
+      const action = m[1].toLowerCase();
+      const args = obj && typeof obj === 'object' ? obj : {};
+      return {
+        action,
+        message: typeof args.message === 'string' ? args.message.slice(0, 4000) : '',
+        needReply: args.needReply === true,
+        msgId: typeof args.msgId === 'string' ? args.msgId : ''
+      };
+    }
+  }
+  return null;
+}
+
+function parseParentBridgeOutput(rawOutput) {
+  const obj = parseJsonSafe(rawOutput);
+  if (!obj || typeof obj !== 'object') return null;
+  const out = {};
+  if (typeof obj.msgId === 'string') out.msgId = obj.msgId;
+  if (typeof obj.replied === 'boolean') out.replied = obj.replied;
+  if (typeof obj.reply === 'string') out.reply = obj.reply.slice(0, 4000);
+  if (typeof obj.timedOut === 'boolean') out.timedOut = obj.timedOut;
+  if (typeof obj.withdrawn === 'boolean') out.withdrawn = obj.withdrawn;
+  if (typeof obj.delivered === 'boolean') out.delivered = obj.delivered;
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+function formatParentBridgeSummary(pb, status) {
+  const running = status === 'running' || status === 'in_progress' || status === 'pending';
+  const failed = status === 'failed' || status === 'error';
+  if (pb.action === 'withdraw_question') {
+    if (running) return '正在撤回向父代理的提问…';
+    if (failed) return '撤回向父代理的提问失败';
+    return '已撤回向父代理的提问';
+  }
+  if (running) return pb.needReply ? '已向父代理发送消息，等待回复…' : '正在向父代理发送消息…';
+  if (failed) return '向父代理发送消息失败';
+  if (pb.replied) return '已收到父代理回复';
+  if (pb.withdrawn) return '已撤回向父代理的提问';
+  if (pb.timedOut) return '父代理暂未回复，继续执行…';
+  return '已向父代理发送消息';
 }
 
 function truncateJson(val, maxLen) {

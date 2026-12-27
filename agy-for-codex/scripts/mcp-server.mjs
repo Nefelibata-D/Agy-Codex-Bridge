@@ -85,11 +85,12 @@ const MCP_INSTRUCTIONS = [
   'MANDATORY ROUTING: agy_for_codex MCP is the ONLY sanctioned channel for calling local Google Antigravity (Gemini) subagents from Codex.',
   '- NEVER bypass MCP via shell/CLI (`agy`, `agy acp`, `gemini`, `agy-for-codex`), direct HTTP requests to the local broker, reading internal state/log files, or wrapping Gemini inside `spawn_agent`. Bypassing breaks the Codex Desktop Gemini UI, approval cards, and mid-flight steering.',
   '- If an MCP tool fails or is unreachable, call `agy_logs` or report the error to the user and STOP — never fall back to shell/HTTP.',
-  '- Always pass `cwd` (current project root) and a short descriptive `title` to `agy_run`.',
+  '- Always pass `cwd` (current project root) and invent a short, memorable subagent `name` (1–3 words or 2–6 CJK chars, e.g. `"Window fix"`, `"Schema audit"`, `"索引核查"`) when starting a new session with `agy_run`.',
   '- Prefer `wait: true` (default) for Q&A, code reviews, and multi-turn collaboration; use `wait: false` when doing concurrent work.',
-  '- Session lifecycle (IMPORTANT — do NOT reuse one session forever): pass `taskId` ONLY for closely related follow-ups/re-checks on the same topic; OMIT `taskId` to start a fresh session (with a new `title`) whenever switching topics/subtasks, needing an unbiased independent review, or when `context` gets high (~40-50%+).',
+  '- Session lifecycle (IMPORTANT — do NOT reuse one session forever): pass `taskId` ONLY for closely related follow-ups/re-checks on the same topic; OMIT `taskId` to start a fresh session (with a new short `name`) whenever switching topics/subtasks, needing an unbiased independent review, or when `context` gets high (~40-50%+).',
   '- Use `agy_status({ taskId })` for incremental progress supervision (phase, context %, brief recent action titles & output delta; hides internal thinking and raw tool payloads), or `agy_status({ taskId, wait: true })` to wait for completion.',
-  '- Use `agy_wait({ taskIds? })` when running background Gemini subagents to wait until any subagent completes or sends a `pendingQuestion` needing your reply.',
+  '- Use `agy_wait({ taskIds? })` when running background Gemini subagents to wait until any subagent completes, requests permission (`pendingPermission`), or sends a `pendingQuestion` needing your reply.',
+  '- Proactive permission review: `agy_run(wait: true)`, `agy_status(wait: true)`, `agy_steer(wait: true)`, `agy_permission(wait: true)`, and `agy_wait()` wake immediately when Gemini raises a `pendingPermission`. Inspect its `title`, `kind`, `target`, and `options`, then call `agy_permission({ taskId, decision, wait: true })` to approve safe/in-scope operations (`allow_once` / `allow_always`) or reject unsafe/out-of-scope ones (`deny` / `deny_always` / `cancel`). For high-risk or irreversible actions you prefer the user to verify, do not approve — tell the user the approval card is waiting in Codex UI.',
   '- When any tool response includes `pendingQuestion`, reply via `agy_steer({ taskId, prompt })` — if Gemini is waiting (within 90s), the reply is delivered in-place without interrupting its turn.',
   '- Use `agy_steer({ taskId, prompt })` to redirect a running Gemini subagent mid-flight.',
   '- If a response includes `interventionCount > 0`, the user steered Gemini directly in the UI — respect the user\'s steered direction.',
@@ -107,7 +108,12 @@ const TOOLS = [
       properties: {
         prompt: { type: 'string', description: 'Task or follow-up message for the Gemini subagent.' },
         cwd: { type: 'string', description: 'Primary project working directory.' },
-        title: { type: 'string', description: 'Short subagent label shown in Codex UI.' },
+        name: {
+          type: 'string',
+          description:
+            'Short nickname/codename you choose for this subagent (1–3 words or 2–6 CJK chars, e.g. "Window fix", "Schema audit", "索引核查"). Displayed in Codex UI.'
+        },
+        title: { type: 'string', description: 'Optional alias for `name` (prefer short `name`).' },
         taskId: {
           type: 'string',
           description:
@@ -154,9 +160,38 @@ const TOOLS = [
     }
   },
   {
+    name: 'agy_permission',
+    description:
+      'Review and approve or deny a Gemini subagent\'s pending permission request (`pendingPermission`), and optionally continue waiting for completion or the next event.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string', description: 'Subagent taskId with a pendingPermission.' },
+        decision: {
+          type: 'string',
+          enum: ['allow_once', 'allow_always', 'deny', 'deny_always', 'cancel'],
+          description: 'Permission decision to apply.'
+        },
+        permId: {
+          type: 'string',
+          description: 'Optional pendingPermission.permId (defaults to the task\'s current pendingPermission).'
+        },
+        optionId: {
+          type: 'string',
+          description: 'Optional exact optionId from pendingPermission.options (overrides decision mapping).'
+        },
+        wait: {
+          type: 'boolean',
+          description: 'Continue waiting until completion, next permission request, or pendingQuestion (default true).'
+        }
+      },
+      required: ['taskId', 'decision']
+    }
+  },
+  {
     name: 'agy_wait',
     description:
-      'Wait until any running Gemini subagent finishes or raises a pendingQuestion needing a parent reply (returns immediately if a question or completed task is already waiting).',
+      'Wait until any running Gemini subagent finishes, raises a pendingPermission to review, or raises a pendingQuestion needing a parent reply (returns immediately if one is already waiting).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -223,6 +258,27 @@ function extractUnreadChildMessages(task) {
     });
   }
   return unread;
+}
+
+function formatPendingPermission(task) {
+  const p = task?.pendingPermission;
+  if (!p || !p.id) return null;
+  const options = Array.isArray(p.options)
+    ? p.options.map((o) => ({
+        optionId: o.optionId,
+        kind: o.kind || '',
+        name: o.name || o.optionId
+      }))
+    : [];
+  return {
+    permId: p.id,
+    title: String(p.title || '').slice(0, 160),
+    kind: p.kind || '',
+    target: String(p.target || p.title || '').slice(0, 400),
+    options,
+    ageSec: Math.max(0, Math.round((Date.now() - (p.createdAt || Date.now())) / 1000)),
+    hint: 'Review this permission request. Call agy_permission({ taskId, permId, decision: "allow_once" | "allow_always" | "deny" | "deny_always" | "cancel", wait: true }) to act and continue waiting, or leave it pending for the user in Codex UI if risky.'
+  };
 }
 
 function formatPendingQuestion(task) {
@@ -318,7 +374,17 @@ function derivePhase(task) {
 
 function buildActionLabels(tools) {
   return (Array.isArray(tools) ? tools : []).map((t) => {
-    const title = String(t?.title || t?.kind || 'tool').replace(/\s+/g, ' ').trim().slice(0, 60);
+    const pb = t?.parentBridge;
+    const rawTitle = String(t?.title || t?.kind || 'tool').replace(/\s+/g, ' ').trim();
+    if (pb?.action === 'notify_parent' || /\bnotify_parent\b/i.test(rawTitle)) {
+      const st = pb?.replied ? 'replied' : pb?.timedOut ? 'no reply yet' : pb?.withdrawn ? 'withdrawn' : t?.status || '';
+      return st ? `messaged parent (${st})` : 'messaged parent';
+    }
+    if (pb?.action === 'withdraw_question' || /\bwithdraw_question\b/i.test(rawTitle)) {
+      const st = t?.status ? ` (${t.status})` : '';
+      return `withdrew parent question${st}`;
+    }
+    const title = rawTitle.slice(0, 60);
     const st = t?.status ? ` (${t.status})` : '';
     return `${title}${st}`;
   });
@@ -331,6 +397,7 @@ function formatCompactTask(task, { source = 'status' } = {}) {
   const contextPct = formatContextPct(task);
   const unreadMessages = extractUnreadChildMessages(task);
   const pendingQuestion = formatPendingQuestion(task);
+  const pendingPermission = formatPendingPermission(task);
 
   if (task.status === 'completed') {
     lastStatusStateByTask.delete(task.id);
@@ -383,15 +450,13 @@ function formatCompactTask(task, { source = 'status' } = {}) {
     const actionLabels = buildActionLabels(tools);
     const rawOutput = typeof latest?.output === 'string' ? latest.output : '';
     const planSummary = summarizePlan(task);
-    const waitingTitle = task.pendingPermission?.title
-      ? String(task.pendingPermission.title).replace(/\s+/g, ' ').slice(0, 120)
-      : '';
+    const permSig = pendingPermission ? `${pendingPermission.permId}:${pendingPermission.title}` : '';
     const pqSig = pendingQuestion ? `${pendingQuestion.msgId}:${pendingQuestion.waitingForReply}` : '';
 
     const prev = source === 'status' ? lastStatusStateByTask.get(task.id) : null;
     const prevSameTurn = prev && prev.turn === turn ? prev : null;
 
-    const sig = JSON.stringify([phase, actionLabels, rawOutput.length, planSummary, waitingTitle, pqSig, interveneCount]);
+    const sig = JSON.stringify([phase, actionLabels, rawOutput.length, planSummary, permSig, pqSig, interveneCount]);
     if (prevSameTurn && prevSameTurn.sig === sig && unreadMessages.length === 0) {
       const payload = {
         taskId: task.id,
@@ -402,10 +467,8 @@ function formatCompactTask(task, { source = 'status' } = {}) {
         toolCalls: tools.length,
         unchanged: true
       };
+      if (pendingPermission) payload.pendingPermission = pendingPermission;
       if (pendingQuestion) payload.pendingQuestion = pendingQuestion;
-      if (waitingTitle) {
-        payload.waitingApproval = `Waiting for user approval in Codex UI: ${waitingTitle}`;
-      }
       return JSON.stringify(payload, null, 2);
     }
 
@@ -450,10 +513,8 @@ function formatCompactTask(task, { source = 'status' } = {}) {
     if (recentActions.length > 0) payload.recentActions = recentActions;
     if (outputPreview) payload.outputPreview = outputPreview;
     if (unreadMessages.length > 0) payload.childMessages = unreadMessages;
+    if (pendingPermission) payload.pendingPermission = pendingPermission;
     if (pendingQuestion) payload.pendingQuestion = pendingQuestion;
-    if (waitingTitle) {
-      payload.waitingApproval = `Waiting for user approval in Codex UI: ${waitingTitle}`;
-    }
     if (interveneCount > 0) payload.interventionCount = interveneCount;
     return JSON.stringify(payload, null, 2);
   }
@@ -494,6 +555,7 @@ async function handleToolCall(name, args = {}) {
       method: 'POST',
       body: {
         prompt: args.prompt,
+        name: args.name,
         title: args.title,
         cwd: args.cwd || process.cwd(),
         mode: args.mode,
@@ -504,6 +566,44 @@ async function handleToolCall(name, args = {}) {
       }
     });
     return { content: [{ type: 'text', text: formatCompactTask(task, { source: 'run' }) }] };
+  }
+
+  if (name === 'agy_permission') {
+    lastStatusStateByTask.delete(args.taskId);
+    const shouldWait = args.wait !== false;
+    const res = await brokerFetch(`/tasks/${encodeURIComponent(args.taskId)}/permission`, {
+      method: 'POST',
+      body: {
+        permId: args.permId,
+        decision: args.decision,
+        optionId: args.optionId,
+        resolvedBy: 'codex',
+        wait: shouldWait,
+        timeoutMs: 180000
+      }
+    });
+    if (shouldWait && res?.task) {
+      return { content: [{ type: 'text', text: formatCompactTask(res.task, { source: 'permission' }) }] };
+    }
+    return {
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify(
+            {
+              taskId: args.taskId,
+              ok: Boolean(res?.ok),
+              alreadyResolved: Boolean(res?.alreadyResolved),
+              permId: res?.permId || args.permId || null,
+              decision: res?.decision || args.decision || null,
+              status: res?.task?.status || 'running'
+            },
+            null,
+            2
+          )
+        }
+      ]
+    };
   }
 
   if (name === 'agy_status') {
@@ -612,6 +712,10 @@ async function handleToolCall(name, args = {}) {
         turn: getTurnNumber(t),
         elapsedSec: getElapsedSec(t)
       };
+      if (t.pendingPermission) {
+        item.hasPendingPermission = true;
+        item.pendingPermissionTitle = String(t.pendingPermission.title || '').slice(0, 80);
+      }
       if (t.pendingQuestion) item.hasPendingQuestion = true;
       return item;
     });
@@ -658,7 +762,7 @@ process.stdin.on('data', async (chunk) => {
           result: {
             protocolVersion: params?.protocolVersion || '2024-11-05',
             capabilities: { tools: {} },
-            serverInfo: { name: 'agy-for-codex', version: '1.0.8' },
+            serverInfo: { name: 'agy-for-codex', version: '1.0.9' },
             instructions: MCP_INSTRUCTIONS
           }
         });

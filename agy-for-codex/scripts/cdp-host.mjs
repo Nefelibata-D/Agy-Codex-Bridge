@@ -373,6 +373,7 @@ async function handleEmbedAction(raw) {
       const parentConv = resolveParentConversationForTask(body || {});
       const task = await manager.startTask({
         prompt: body.prompt,
+        name: body.name,
         title: body.title,
         cwd: body.cwd,
         additionalDirectories: body.additionalDirectories,
@@ -410,7 +411,7 @@ async function handleEmbedAction(raw) {
     }
     if (method === 'POST' && p.startsWith('/permissions/') && p.endsWith('/resolve')) {
       const permId = decodeURIComponent(p.slice('/permissions/'.length, -'/resolve'.length));
-      return reply(true, manager.resolvePermission(permId, body?.optionId ?? null));
+      return reply(true, manager.resolvePermission(permId, body?.optionId ?? null, { resolvedBy: 'ui' }));
     }
     if (method === 'DELETE' && p === '/tasks') {
       return reply(true, await manager.clearAllTasks());
@@ -639,6 +640,7 @@ const server = http.createServer(async (req, res) => {
       const parentConv = resolveParentConversationForTask(body);
       const task = await manager.startTask({
         prompt: body.prompt,
+        name: body.name,
         title: body.title,
         cwd: body.cwd,
         additionalDirectories: body.additionalDirectories,
@@ -686,7 +688,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && p.startsWith('/permissions/') && p.endsWith('/resolve')) {
       const permId = decodeURIComponent(p.slice('/permissions/'.length, -'/resolve'.length));
       const body = await readBody(req);
-      return sendJson(res, 200, manager.resolvePermission(permId, body?.optionId ?? null));
+      return sendJson(res, 200, manager.resolvePermission(permId, body?.optionId ?? null, { resolvedBy: body?.resolvedBy || 'ui' }));
     }
     if (req.method === 'DELETE' && p === '/tasks') {
       return sendJson(res, 200, await manager.clearAllTasks());
@@ -732,6 +734,20 @@ const server = http.createServer(async (req, res) => {
         }
         return sendJson(res, 200, steered);
       }
+      if (req.method === 'POST' && sub === 'permission') {
+        const body = await readBody(req);
+        const result = manager.resolveTaskPermission(id, {
+          permId: body?.permId || null,
+          decision: body?.decision || null,
+          optionId: body?.optionId || null,
+          resolvedBy: body?.resolvedBy || 'codex'
+        });
+        if (body?.wait && result.task?.status === 'running') {
+          const awaited = await manager.waitTask(id, Number(body?.timeoutMs || 180000));
+          return sendJson(res, 200, { ...result, task: awaited });
+        }
+        return sendJson(res, 200, result);
+      }
       if (req.method === 'POST' && sub === 'fork') {
         const body = await readBody(req);
         return sendJson(res, 200, await manager.forkTask(id, body.cwd));
@@ -752,6 +768,7 @@ const server = http.createServer(async (req, res) => {
 server.listen(BROKER_PORT, '127.0.0.1', () => {
   console.log(`[cdp-host] Broker + UI server on http://127.0.0.1:${BROKER_PORT}`);
   console.log(`[cdp-host] Watching Codex CDP on http://127.0.0.1:${CDP_PORT}`);
+  manager.warmupMetadata().catch(() => {});
   tryConnectCdp();
   setInterval(tryConnectCdp, 2500);
 });

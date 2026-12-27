@@ -12,7 +12,7 @@ index 6485d63..97de88d 100644
    signal,
    onStepUpdate,
 diff --git a/lib/companion-adapter-bridge.mjs b/lib/companion-adapter-bridge.mjs
-index 846e864..ffc825c 100644
+index 846e864..d9d2ca0 100644
 --- a/lib/companion-adapter-bridge.mjs
 +++ b/lib/companion-adapter-bridge.mjs
 @@ -11,7 +11,7 @@ import { manageWorkerTermination } from './worker-process.mjs';
@@ -24,7 +24,7 @@ index 846e864..ffc825c 100644
  export const COMPANION_MAX_NDJSON_LINE = 4 * 1024 * 1024;
  export const COMPANION_MAX_PROBE_STDOUT = 512 * 1024;
  export const COMPANION_MAX_MODELS = 128;
-@@ -387,12 +387,13 @@ export async function runCompanionAdapterExec({
+@@ -387,12 +387,14 @@ export async function runCompanionAdapterExec({
    reasoningEffort = '',
    sessionId = '',
    ephemeral = false,
@@ -36,10 +36,11 @@ index 846e864..ffc825c 100644
    signal,
    onProgress,
 +  onSteerReady,
++  onParentMessage,
    spawnFn = spawn,
    platform = process.platform,
    maxLineBytes = COMPANION_MAX_NDJSON_LINE
-@@ -424,8 +425,8 @@ export async function runCompanionAdapterExec({
+@@ -424,8 +426,8 @@ export async function runCompanionAdapterExec({
      permissionCeiling,
      adapter.capabilities?.permissions
    );
@@ -50,7 +51,20 @@ index 846e864..ffc825c 100644
    const lineCap = Math.max(4096, Math.floor(Number(maxLineBytes) || COMPANION_MAX_NDJSON_LINE));
    const childEnv = buildCompanionAdapterEnv(env);
    const startedAt = now();
-@@ -556,7 +557,7 @@ export async function runCompanionAdapterExec({
+@@ -490,7 +492,11 @@ export async function runCompanionAdapterExec({
+         phase,
+         eventType,
+         step: steps.length,
+-        steps: steps.map(step => ({ ...step, ...(step.toolCalls ? { toolCalls: step.toolCalls.map(c => ({ ...c })) } : {}) })),
++        steps: steps.map(step => ({
++          ...step,
++          ...(step.toolCalls ? { toolCalls: step.toolCalls.map(c => ({ ...c })) } : {}),
++          ...(step.parentMessage ? { parentMessage: { ...step.parentMessage } } : {})
++        })),
+         text,
+         model: activeModel,
+         sessionId: effectiveSid,
+@@ -556,7 +562,7 @@ export async function runCompanionAdapterExec({
          phase = 'answering';
          const ts = now();
          if (ts < nextDeltaEmitAt) return;
@@ -59,20 +73,81 @@ index 846e864..ffc825c 100644
        } else if (type === 'thinking') {
          const thought = typeof event.text === 'string' ? event.text : '';
          if (thought) {
-@@ -564,6 +565,12 @@ export async function runCompanionAdapterExec({
+@@ -564,6 +570,73 @@ export async function runCompanionAdapterExec({
            appendStep({ thinking: thought.slice(0, COMPANION_MAX_DIAGNOSTIC) });
          }
          phase = 'thinking';
 +      } else if (type === 'steer') {
 +        const steerText = typeof event.text === 'string' ? event.text.trim() : '';
++        const replyToMsgId = typeof event.replyToMsgId === 'string' ? event.replyToMsgId.trim() : '';
++        if (replyToMsgId) {
++          for (let i = steps.length - 1; i >= 0; i--) {
++            if (steps[i]?.parentMessage?.msgId === replyToMsgId) {
++              steps[i].parentMessage.status = 'replied';
++              break;
++            }
++          }
++          onParentMessage?.({ type: 'parent_question_resolved', msgId: replyToMsgId });
++        }
 +        if (steerText) {
-+          appendStep({ steer: steerText.slice(0, COMPANION_MAX_DIAGNOSTIC) });
++          appendStep({
++            steer: steerText.slice(0, COMPANION_MAX_DIAGNOSTIC),
++            ...(replyToMsgId ? { replyToMsgId } : {})
++          });
++        }
++        phase = 'thinking';
++      } else if (type === 'parent_message') {
++        const msgId = typeof event.msgId === 'string' ? event.msgId.trim().slice(0, 64) : `pm-${steps.length + 1}`;
++        const msgText = typeof event.message === 'string' ? event.message.trim() : '';
++        const needReply = event.needReply === true;
++        if (msgText) {
++          firstOutputAt ??= now();
++          appendStep({
++            parentMessage: {
++              msgId,
++              text: msgText.slice(0, COMPANION_MAX_DIAGNOSTIC),
++              needReply,
++              status: needReply ? 'waiting' : 'sent'
++            }
++          });
++          onParentMessage?.({
++            type: 'parent_message',
++            msgId,
++            message: msgText.slice(0, COMPANION_MAX_DIAGNOSTIC),
++            needReply,
++            waitSec: Number(event.waitSec) || 0,
++            at: event.at || ''
++          });
++        }
++        phase = 'thinking';
++      } else if (type === 'parent_question_withdrawn') {
++        const msgId = typeof event.msgId === 'string' ? event.msgId.trim().slice(0, 64) : '';
++        if (msgId) {
++          for (let i = steps.length - 1; i >= 0; i--) {
++            if (steps[i]?.parentMessage?.msgId === msgId) {
++              steps[i].parentMessage.status = 'withdrawn';
++              break;
++            }
++          }
++          onParentMessage?.({ type: 'parent_question_withdrawn', msgId });
++        }
++        phase = 'thinking';
++      } else if (type === 'parent_question_resolved') {
++        const msgId = typeof event.msgId === 'string' ? event.msgId.trim().slice(0, 64) : '';
++        if (msgId) {
++          for (let i = steps.length - 1; i >= 0; i--) {
++            if (steps[i]?.parentMessage?.msgId === msgId) {
++              steps[i].parentMessage.status = 'replied';
++              break;
++            }
++          }
++          onParentMessage?.({ type: 'parent_question_resolved', msgId });
 +        }
 +        phase = 'thinking';
        } else if (type === 'tool_start') {
          phase = 'tool';
          const toolId = typeof event.id === 'string' && event.id.trim()
-@@ -608,7 +615,9 @@ export async function runCompanionAdapterExec({
+@@ -608,7 +681,9 @@ export async function runCompanionAdapterExec({
            };
            appendStep({ toolCalls: [tool] });
          }
@@ -83,7 +158,7 @@ index 846e864..ffc825c 100644
            const prev = touched.get(relPath) || { path: relPath, added: 0, removed: 0 };
            prev.added += added;
            prev.removed += removed;
-@@ -737,7 +746,90 @@ export async function runCompanionAdapterExec({
+@@ -737,7 +812,90 @@ export async function runCompanionAdapterExec({
      child.stdin?.once('error', err => {
        if (err.code !== 'EPIPE') fail(err);
      });
@@ -198,7 +273,7 @@ index 1e9232d..2202ba3 100644
        permissions: Array.isArray(adapter.capabilities?.permissions) ? [...adapter.capabilities.permissions] : ['read-only']
      }
 diff --git a/lib/external-agent.mjs b/lib/external-agent.mjs
-index e8cb667..5e9d996 100644
+index e8cb667..809298a 100644
 --- a/lib/external-agent.mjs
 +++ b/lib/external-agent.mjs
 @@ -1,6 +1,7 @@
@@ -227,7 +302,19 @@ index e8cb667..5e9d996 100644
    isValidCompanionEffort,
    isValidCompanionModel,
    isValidCompanionSessionId,
-@@ -105,8 +108,8 @@ const DEFAULT_MAX_STEPS = 12;
+@@ -60,6 +63,11 @@ import {
+   isOutputParameterError
+ } from './external-compaction.mjs';
+ import { manageWorkerTermination } from './worker-process.mjs';
++import {
++  buildSafeParentMessageEnvelope,
++  buildSafeParentMessageTitle,
++  dispatchParentMessageViaSidecarOrLocal
++} from './external-wakeup.mjs';
+ import {
+   estimateModelContextWindow,
+   parseContextWindowInput,
+@@ -105,8 +113,8 @@ const DEFAULT_MAX_STEPS = 12;
  const HARD_MAX_STEPS = 32;
  const DEFAULT_EXEC_TIMEOUT_MS = 60_000;
  const MAX_EXEC_TIMEOUT_MS = 120_000;
@@ -238,15 +325,16 @@ index e8cb667..5e9d996 100644
  const DEFAULT_COOLDOWN_MS = 60_000;
  const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 300_000;
  const DEFAULT_TURN_IDLE_TIMEOUT_MS = 180_000;
-@@ -2933,6 +2936,7 @@ function buildNormalizedSessionDetail(raw) {
+@@ -2933,6 +2941,8 @@ function buildNormalizedSessionDetail(raw) {
      ...(raw.adapterId ? { adapterId: raw.adapterId } : {}),
      ...(raw.adapterModId ? { adapterModId: raw.adapterModId } : {}),
      ...(raw.adapterSessionId && raw.ephemeral !== true ? { adapterSessionId: raw.adapterSessionId } : {}),
 +    ...(raw.canSteer === true ? { canSteer: true } : {}),
++    ...(raw.pendingQuestion && typeof raw.pendingQuestion === 'object' ? { pendingQuestion: { ...raw.pendingQuestion } } : {}),
      ...(raw.codexSource ? { codexSource: raw.codexSource } : {}),
      ...(raw.claudeSessionId && raw.ephemeral !== true ? { claudeSessionId: raw.claudeSessionId } : {}),
      ...(raw.codexThreadId ? { codexThreadId: raw.codexThreadId } : {}),
-@@ -4229,10 +4233,13 @@ export function createExternalAgentService({
+@@ -4229,10 +4239,13 @@ export function createExternalAgentService({
    fetcher,
    env = process.env,
    now = () => Date.now(),
@@ -261,11 +349,12 @@ index e8cb667..5e9d996 100644
    const healthMap = new Map();
  
    function getHealthEntry(key) {
-@@ -5457,9 +5464,13 @@ export function createExternalAgentService({
+@@ -5457,9 +5470,14 @@ export function createExternalAgentService({
        ...(ephemeral ? { ephemeral: true, resumable: false } : (!adapter.capabilities?.resume ? { resumable: false } : {})),
        maxSteps: 0,
        startedAt: resumeSession?.startedAt || turnStartedAt,
 +      canSteer: Boolean(adapter.capabilities?.steer),
++      pendingQuestion: null,
        turns: ephemeral ? [] : [...(resumeSession?.turns ?? []), turn]
      };
  
@@ -275,7 +364,7 @@ index e8cb667..5e9d996 100644
      function persist(status, phase, snapshot = {}, error = '') {
        const ts = now();
        const finishedAt = status === 'running' ? null : ts;
-@@ -5534,12 +5545,39 @@ export function createExternalAgentService({
+@@ -5534,12 +5552,39 @@ export function createExternalAgentService({
          resumeCommand: ephemeral ? '' : (snapshot.resumeCommand || record.resumeCommand || ''),
          turns: ephemeral ? [] : record.turns
        });
@@ -316,7 +405,7 @@ index e8cb667..5e9d996 100644
      try {
        const result = await runCompanionAdapterExecFn({
          adapter,
-@@ -5556,8 +5594,34 @@ export function createExternalAgentService({
+@@ -5556,8 +5601,66 @@ export function createExternalAgentService({
          env,
          now,
          signal,
@@ -344,23 +433,56 @@ index e8cb667..5e9d996 100644
 +            steerPollTimer.unref?.();
 +          }
 +        },
++        onParentMessage: evt => {
++          if (!evt || typeof evt !== 'object') return;
++          if (evt.type === 'parent_message') {
++            if (evt.needReply) {
++              record.pendingQuestion = {
++                msgId: evt.msgId,
++                text: evt.message,
++                at: now()
++              };
++            }
++            if (parentConversationId) {
++              dispatchParentMessageViaSidecarOrLocal({
++                dataDir,
++                recipientId: parentConversationId,
++                title: buildSafeParentMessageTitle({ role, needReply: evt.needReply }),
++                content: buildSafeParentMessageEnvelope({
++                  sessionId,
++                  role,
++                  msgId: evt.msgId,
++                  message: evt.message,
++                  needReply: evt.needReply
++                }),
++                env
++              }).catch(() => {});
++            }
++          } else if (evt.type === 'parent_question_withdrawn' || evt.type === 'parent_question_resolved') {
++            if (!evt.msgId || record.pendingQuestion?.msgId === evt.msgId) {
++              record.pendingQuestion = null;
++            }
++          }
++        },
          onProgress: snapshot => persist('running', snapshot.phase, snapshot)
        });
 +      activeSteerHandlers.delete(sessionId);
 +      cleanupSteerFile();
++      record.pendingQuestion = null;
        persist('completed', 'completed', result);
        return {
          ...record,
-@@ -5566,6 +5630,8 @@ export function createExternalAgentService({
+@@ -5566,6 +5669,9 @@ export function createExternalAgentService({
          durationMs: turnDurationMs
        };
      } catch (err) {
 +      activeSteerHandlers.delete(sessionId);
 +      cleanupSteerFile();
++      record.pendingQuestion = null;
        const status = isAbortError(err) ? 'aborted' : (isTimeoutError(err) ? 'timeout' : 'failed');
        persist(status, status === 'aborted' ? status : 'failed', {}, err.message);
        throw err;
-@@ -6516,6 +6582,16 @@ export function createExternalAgentService({
+@@ -6516,6 +6622,16 @@ export function createExternalAgentService({
      if (!isValidSessionId(cleanId)) {
        return { ok: false, code: 'invalid-session-id', error: 'Invalid sessionId format' };
      }
@@ -377,7 +499,7 @@ index e8cb667..5e9d996 100644
      let raw = readSessionRecord(dataDir, cleanId);
      if (!raw) {
        return { ok: false, code: 'session-not-found', error: `Worker session not found: ${cleanId}` };
-@@ -6537,6 +6613,25 @@ export function createExternalAgentService({
+@@ -6537,6 +6653,25 @@ export function createExternalAgentService({
      };
    }
  
@@ -403,7 +525,7 @@ index e8cb667..5e9d996 100644
    function clearRecentWorkers({ conversationId = '', unattributedOnly = false } = {}) {
      const snap = readReconciledLiveStatusSnapshot({ includeAllRecent: true });
      const onlyUnattributed = Boolean(unattributedOnly);
-@@ -6558,11 +6653,15 @@ export function createExternalAgentService({
+@@ -6558,11 +6693,15 @@ export function createExternalAgentService({
            if (!name.endsWith('.json')) continue;
            const sid = name.slice(0, -5);
            if (activeIds.has(sid)) continue;
@@ -420,7 +542,7 @@ index e8cb667..5e9d996 100644
            } catch {}
          }
        } catch {}
-@@ -6579,7 +6678,7 @@ export function createExternalAgentService({
+@@ -6579,7 +6718,7 @@ export function createExternalAgentService({
      };
    }
  
@@ -429,7 +551,7 @@ index e8cb667..5e9d996 100644
      const cleanId = typeof sessionId === 'string' ? sessionId.trim() : '';
      if (!isValidSessionId(cleanId)) {
        return { ok: false, code: 'invalid-session-id', error: 'Invalid sessionId format' };
-@@ -6601,13 +6700,22 @@ export function createExternalAgentService({
+@@ -6601,13 +6740,22 @@ export function createExternalAgentService({
  
      let removedFile = false;
      const fp = sessionFilePath(dataDir, cleanId);
@@ -452,7 +574,7 @@ index e8cb667..5e9d996 100644
  
      return {
        ok: true,
-@@ -6618,6 +6726,50 @@ export function createExternalAgentService({
+@@ -6618,6 +6766,60 @@ export function createExternalAgentService({
      };
    }
  
@@ -467,11 +589,16 @@ index e8cb667..5e9d996 100644
 +    }
 +    const handler = activeSteerHandlers.get(cleanId);
 +    if (typeof handler === 'function') {
++      const hadPendingQuestion = Boolean(liveSessions.get(cleanId)?.pendingQuestion);
 +      const sent = handler(cleanInstruction);
 +      if (!sent) {
 +        return { ok: false, code: 'steer-failed', error: 'Failed to deliver steer instruction to running subagent' };
 +      }
-+      return { ok: true, sessionId: cleanId };
++      return {
++        ok: true,
++        sessionId: cleanId,
++        ...(hadPendingQuestion ? { repliedToPendingQuestion: true } : {})
++      };
 +    }
 +    // Cross-process MCP worker steer via file queue
 +    const diskSession = readSessionRecord(dataDir, cleanId);
@@ -492,7 +619,12 @@ index e8cb667..5e9d996 100644
 +        const steerDir = join(dataDir, 'external-workers', 'steer');
 +        mkdirSync(steerDir, { recursive: true });
 +        appendFileSync(join(steerDir, `${cleanId}.ndjson`), `${JSON.stringify({ instruction: cleanInstruction, at: now() })}\n`, 'utf8');
-+        return { ok: true, sessionId: cleanId, queued: true };
++        return {
++          ok: true,
++          sessionId: cleanId,
++          queued: true,
++          ...(diskSession.pendingQuestion ? { repliedToPendingQuestion: true } : {})
++        };
 +      } catch (err) {
 +        return { ok: false, code: 'steer-failed', error: err?.message || 'Failed to queue steer instruction' };
 +      }
@@ -503,7 +635,7 @@ index e8cb667..5e9d996 100644
    function abortWorker({ sessionId } = {}) {
      const cleanId = typeof sessionId === 'string' ? sessionId.trim() : '';
      if (!isValidSessionId(cleanId)) {
-@@ -6711,6 +6863,7 @@ export function createExternalAgentService({
+@@ -6711,6 +6913,7 @@ export function createExternalAgentService({
      getSessionDetail,
      clearRecentWorkers,
      deleteSession,
@@ -511,6 +643,226 @@ index e8cb667..5e9d996 100644
      abortWorker,
      markSessionError
    };
+diff --git a/lib/external-wakeup.mjs b/lib/external-wakeup.mjs
+index bbed5da..68f7e5e 100644
+--- a/lib/external-wakeup.mjs
++++ b/lib/external-wakeup.mjs
+@@ -1305,6 +1305,52 @@ export function buildSafeWakeupEnvelope({
+   return envelope;
+ }
+ 
++export function buildSafeParentMessageTitle({
++  role = '',
++  needReply = false
++} = {}) {
++  const safeRole = sanitizeRole(role || 'External Worker');
++  return sanitizeTitle(
++    needReply
++      ? `${safeRole} Question (Reply Needed)`
++      : `${safeRole} Update`
++  );
++}
++
++export function buildSafeParentMessageEnvelope({
++  sessionId = '',
++  role = '',
++  msgId = '',
++  message = '',
++  needReply = false
++} = {}) {
++  const cleanSessionId = normalizeSafeSessionId(sessionId) || 'unknown';
++  const safeRole = sanitizeRole(role || 'External Worker');
++  const cleanMsgId = typeof msgId === 'string' && /^[a-zA-Z0-9_-]{2,64}$/.test(msgId.trim())
++    ? msgId.trim()
++    : 'pm_unknown';
++  const cleanMessage = redactSensitiveText(String(message || '').replace(/\r\n/g, '\n').trim());
++  const nextStep = needReply
++    ? `Reply in-place with external_steer_worker({ sessionId: "${cleanSessionId}", instruction: "..." }) so the worker continues without interrupting its turn.`
++    : `One-way notification from running worker; no reply required unless you want to steer it via external_steer_worker({ sessionId: "${cleanSessionId}", instruction: "..." }).`;
++
++  const metadata = {
++    v: 1,
++    event: 'external_worker_message',
++    sessionId: cleanSessionId,
++    role: safeRole,
++    msgId: cleanMsgId,
++    needReply: Boolean(needReply)
++  };
++  const header = `[agy-powertools external-worker message]\n${JSON.stringify(metadata)}\nMessage:\n`;
++  const footer = `\nNext step: ${nextStep}`;
++  const budget = Math.max(120, MAX_WAKEUP_ENVELOPE_CHARS - header.length - footer.length);
++  const body = cleanMessage.length > budget
++    ? `${cleanMessage.slice(0, budget - 3).trimEnd()}...`
++    : cleanMessage;
++  return `${header}${body}${footer}`;
++}
++
+ export function isAgentApiWakeAvailable(env = process.env) {
+   const exe = typeof env?.ANTIGRAVITY_AGENTAPI_EXE === 'string' ? env.ANTIGRAVITY_AGENTAPI_EXE.trim() : '';
+   const addr = typeof env?.ANTIGRAVITY_LS_ADDRESS === 'string' ? env.ANTIGRAVITY_LS_ADDRESS.trim() : '';
+@@ -1632,6 +1678,162 @@ export async function dispatchWakeViaSidecarOrLocal({
+   }, { undelivered: true });
+ }
+ 
++export async function handleSidecarExternalMessage({
++  recipientId,
++  title = 'External Worker Message',
++  content,
++  env = process.env,
++  execFileFn = execFile
++} = {}) {
++  const cleanRecipient = normalizeWakeConversationId(recipientId);
++  if (!cleanRecipient) {
++    return {
++      status: 400,
++      ok: false,
++      code: 'invalid-recipient',
++      error: 'Invalid recipient conversation ID'
++    };
++  }
++  const safeContent = typeof content === 'string' ? content.trim().slice(0, MAX_WAKEUP_ENVELOPE_CHARS) : '';
++  if (!safeContent) {
++    return {
++      status: 400,
++      ok: false,
++      code: 'invalid-content',
++      error: 'Message content is required'
++    };
++  }
++  if (!isAgentApiWakeAvailable(env)) {
++    return {
++      status: 503,
++      ok: false,
++      code: 'agentapi-unavailable',
++      error: 'ANTIGRAVITY_AGENTAPI_EXE or ANTIGRAVITY_LS_ADDRESS is unavailable'
++    };
++  }
++  const sendRes = await sendAgentApiWakeMessage({
++    recipientId: cleanRecipient,
++    title: sanitizeTitle(title, 'External Worker Message'),
++    content: safeContent,
++    env,
++    execFileFn
++  });
++  if (sendRes.code === 'agentapi-not-started') {
++    return { status: 503, ...sendRes };
++  }
++  if (!sendRes.ok) {
++    return {
++      status: 502,
++      ok: false,
++      code: sendRes.code || 'agentapi-failed',
++      error: sendRes.error || 'Failed to dispatch parent message'
++    };
++  }
++  return {
++    status: 200,
++    ok: true,
++    dispatched: true,
++    recipientId: cleanRecipient
++  };
++}
++
++export async function dispatchParentMessageViaSidecarOrLocal({
++  dataDir = defaultDataDir(),
++  runtimeDir,
++  recipientId,
++  title = 'External Worker Message',
++  content,
++  env = process.env,
++  fetchFn = globalThis.fetch,
++  execFileFn = execFile
++} = {}) {
++  const cleanRecipient = normalizeWakeConversationId(recipientId);
++  if (!cleanRecipient) {
++    return { ok: false, via: 'none', code: 'invalid-recipient', error: 'Invalid recipient conversation ID' };
++  }
++  const safeContent = typeof content === 'string' ? content.trim().slice(0, MAX_WAKEUP_ENVELOPE_CHARS) : '';
++  if (!safeContent) {
++    return { ok: false, via: 'none', code: 'invalid-content', error: 'Message content is required' };
++  }
++  const safeTitle = sanitizeTitle(title, 'External Worker Message');
++  const effectiveRuntimeDir = runtimeDir || join(dataDir, 'runtime');
++  const records = runtimeRecords(effectiveRuntimeDir);
++  let lastFailure = null;
++
++  if (records.length && typeof fetchFn === 'function') {
++    for (const record of records) {
++      let response;
++      try {
++        response = await fetchFn(`http://127.0.0.1:${record.port}/external-worker/message`, {
++          method: 'POST',
++          headers: {
++            authorization: `Bearer ${record.token}`,
++            'content-type': 'application/json'
++          },
++          body: JSON.stringify({
++            recipientId: cleanRecipient,
++            title: safeTitle,
++            content: safeContent
++          }),
++          redirect: 'error',
++          signal: AbortSignal.timeout(DEFAULT_AGENTAPI_TIMEOUT_MS + 1000)
++        });
++      } catch (err) {
++        if ((err?.cause?.code || err?.code) === 'ECONNREFUSED') continue;
++        lastFailure = {
++          ok: false,
++          via: 'sidecar',
++          code: 'sidecar-response-lost',
++          error: err?.name === 'TimeoutError' ? 'Sidecar message request timed out' : 'Sidecar message response was lost'
++        };
++        continue;
++      }
++      let body = null;
++      try { body = await response.json(); } catch {}
++      const status = response.status;
++      if (response.ok && body?.ok === true) {
++        return { ok: true, via: 'sidecar', dispatched: true, recipientId: cleanRecipient };
++      }
++      if ((status === 403 && !body && !response.headers?.get('content-type')) ||
++        status === 404 ||
++        (status === 501 && body?.code === 'message-not-supported') ||
++        (status === 503 && body?.code === 'agentapi-unavailable')) continue;
++      lastFailure = {
++        ok: false,
++        via: 'sidecar',
++        status,
++        code: body?.code || 'sidecar-rejected',
++        error: body?.error || `Sidecar message request failed (HTTP ${status})`
++      };
++      if (status === 503 && body?.code === 'agentapi-not-started') continue;
++      return lastFailure;
++    }
++  }
++
++  if (isAgentApiWakeAvailable(env)) {
++    const localRes = await handleSidecarExternalMessage({
++      recipientId: cleanRecipient,
++      title: safeTitle,
++      content: safeContent,
++      env,
++      execFileFn
++    });
++    return {
++      ok: Boolean(localRes.ok),
++      via: 'local-agentapi',
++      ...(localRes.dispatched ? { dispatched: true, recipientId: cleanRecipient } : {}),
++      ...(!localRes.ok ? { code: localRes.code, error: localRes.error } : {})
++    };
++  }
++
++  return lastFailure || {
++    ok: false,
++    via: 'none',
++    code: 'no-wake-transport',
++    error: 'Neither live Sidecar nor local agentapi wake transport is available'
++  };
++}
++
+ export function isPreToolHookConfigured(pluginRoot = DEFAULT_PLUGIN_ROOT) {
+   try {
+     const hooksPath = join(pluginRoot, 'hooks.json');
 diff --git a/lib/native-host.mjs b/lib/native-host.mjs
 index 7a41fe4..3197ea2 100644
 --- a/lib/native-host.mjs
@@ -664,7 +1016,7 @@ index 7a41fe4..3197ea2 100644
        if (!sends.length) return Promise.resolve();
        let cleanupTimer;
 diff --git a/lib/native-panels.js b/lib/native-panels.js
-index 152b485..a7280ee 100644
+index 152b485..a1c87ec 100644
 --- a/lib/native-panels.js
 +++ b/lib/native-panels.js
 @@ -268,6 +268,8 @@
@@ -676,7 +1028,7 @@ index 152b485..a7280ee 100644
        .pt-skel{display:block;border-radius:6px;background:linear-gradient(90deg,color-mix(in srgb,var(--secondary) 78%,transparent) 25%,color-mix(in srgb,var(--foreground) 7%,var(--secondary)) 50%,color-mix(in srgb,var(--secondary) 78%,transparent) 75%);background-size:200% 100%;animation:pt-skel-shimmer 1.6s ease-in-out infinite}
        .pt-skel-pill{border-radius:9999px}
        .pt-skel-ring{width:172px;max-width:100%;aspect-ratio:1;flex:none;background:linear-gradient(90deg,var(--secondary) 25%,color-mix(in srgb,var(--foreground) 7%,var(--secondary)) 50%,var(--secondary) 75%);background-size:200% 100%;mask-image:radial-gradient(circle closest-side,transparent 71%,#000 72% 84%,transparent 85%);animation:pt-skel-shimmer 1.6s ease-in-out infinite}
-@@ -966,10 +968,10 @@
+@@ -966,15 +968,21 @@
        .pt-subws-page[data-mode=docked] .pt-subws-title{font-size:13px}
        .pt-subws-body{display:flex;flex:1;min-width:0;min-height:0;overflow:hidden}
        .pt-subws-main{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0;overflow:hidden}
@@ -691,7 +1043,18 @@ index 152b485..a7280ee 100644
        .pt-subws-summary{display:flex;align-items:center;flex-wrap:wrap;gap:12px;font-size:12px;line-height:1.4;color:var(--muted-foreground);font-variant-numeric:tabular-nums}
        .pt-subws-turn{display:flex;flex-direction:column;gap:12px;width:100%;min-width:0;box-sizing:border-box;max-width:100%}
        .pt-ext-user-bubble-row{display:flex;justify-content:flex-end;width:100%;min-width:0;max-width:100%;padding:1px 2px;box-sizing:border-box}
-@@ -987,7 +989,14 @@
+       .pt-ext-user-bubble-frame{position:relative;max-width:88%;min-width:0;flex:0 1 auto;border-radius:12px;border:1px solid color-mix(in srgb,var(--border) 90%,transparent);padding:0;background:color-mix(in srgb,var(--secondary) 72%,var(--card));background-clip:padding-box;overflow:hidden;box-sizing:border-box}
+       .pt-ext-user-bubble-inner{padding:8px 13px;border-radius:inherit;background:transparent;color:var(--foreground);font-size:13.5px;line-height:1.5;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;min-width:0;max-width:100%;box-sizing:border-box}
++      .pt-ext-parent-msg-row{display:flex;justify-content:flex-start;width:100%;min-width:0;max-width:100%;padding:2px 2px;box-sizing:border-box}
++      .pt-ext-parent-msg-card{max-width:90%;min-width:0;border-radius:10px;border:1px solid color-mix(in srgb,var(--border) 95%,transparent);background:color-mix(in srgb,var(--secondary) 48%,var(--background));padding:8px 12px;display:flex;flex-direction:column;gap:4px;box-sizing:border-box}
++      .pt-ext-parent-msg-card[data-need-reply="true"]{border-color:color-mix(in srgb,var(--primary) 42%,var(--border))}
++      .pt-ext-parent-msg-head{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:var(--muted-foreground)}
++      .pt-ext-parent-msg-badge{font-size:11px;font-weight:500;padding:1px 6px;border-radius:999px;border:1px solid color-mix(in srgb,var(--border) 90%,transparent);color:var(--foreground);background:var(--background)}
++      .pt-ext-parent-msg-body{font-size:13px;line-height:1.5;color:var(--foreground);white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere}
+       .pt-ext-prompt-clamped{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
+       .pt-ext-prompt-toggle{display:inline-flex;align-items:center;gap:3px;margin-top:5px;padding:0;border:0;background:transparent;color:color-mix(in srgb,var(--foreground) 68%,transparent);font:inherit;font-size:11.5px;font-weight:var(--agy-fw-medium,500);cursor:pointer}
+       .pt-ext-prompt-toggle:hover{color:var(--foreground);text-decoration:underline}
+@@ -987,7 +995,14 @@
        .pt-subws-k0-think{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;font-weight:var(--agy-fw-normal,400);color:var(--muted-foreground)}
        .pt-subws-k0-think[data-expanded=true]{color:var(--foreground)}
        .pt-subws-k0-files{display:inline-flex;align-items:center;gap:8px;min-width:0;width:100%;font-size:12.5px;font-weight:var(--agy-fw-medium,500);color:var(--foreground)}
@@ -707,7 +1070,7 @@ index 152b485..a7280ee 100644
        .pt-subws-group-err{margin-left:6px;padding:1px 6px;border-radius:9999px;font-size:11px;font-weight:var(--agy-fw-medium,500);background:color-mix(in srgb,var(--error) 14%,transparent);color:var(--error);flex:none}
        .pt-subws-group-btn{display:flex;align-items:center;gap:4px;width:100%;min-height:32px;padding:4px 8px;border:0;border-radius:8px;background:transparent;color:var(--muted-foreground);font:inherit;font-size:13.5px;text-align:left;cursor:pointer;transition:color 120ms ease,background-color 120ms ease;box-sizing:border-box}
        .pt-subws-group-btn:hover{color:var(--foreground);background:color-mix(in srgb,var(--foreground) 5%,transparent)}
-@@ -1004,16 +1013,41 @@
+@@ -1004,16 +1019,41 @@
        .pt-subws-tool[data-ok=false]{background:color-mix(in srgb,var(--error) 6%,transparent)}
        .pt-subws-tool-btn{display:flex;align-items:center;gap:7px;width:100%;min-height:28px;padding:3px 8px;border:0;border-radius:7px;background:transparent;color:var(--foreground);font:inherit;font-size:12px;text-align:left;cursor:pointer;transition:background-color 120ms ease;min-width:0;box-sizing:border-box}
        .pt-subws-tool-btn:hover{background:color-mix(in srgb,var(--foreground) 5%,transparent)}
@@ -756,7 +1119,7 @@ index 152b485..a7280ee 100644
        .pt-ext-native-md pre,.pt-ext-native-md table,.pt-subws-md pre{max-width:100%;overflow-x:auto;box-sizing:border-box}
        .pt-ext-native-md a,.pt-ext-native-md code,.pt-subws-md a,.pt-subws-md code{overflow-wrap:anywhere;word-break:break-word}
        .pt-ext-native-md pre code,.pt-subws-md pre code{white-space:pre;overflow-wrap:normal;word-break:normal}
-@@ -1028,7 +1062,11 @@
+@@ -1028,7 +1068,11 @@
        .pt-subws-md pre code{padding:0;background:transparent;font-size:12px;line-height:1.5;white-space:pre;overflow-wrap:normal;word-break:normal}
        .pt-subws-md a{color:var(--primary);text-decoration:underline}
        .pt-subws-md hr{border:0;border-top:1px solid var(--border);margin:4px 0}
@@ -769,7 +1132,7 @@ index 152b485..a7280ee 100644
        .pt-subws-files-btn{display:flex;align-items:center;gap:8px;width:100%;height:36px;padding:0 12px;border:0;background:transparent;color:var(--foreground);font:inherit;font-size:12.5px;font-weight:var(--agy-fw-medium,500);cursor:pointer;text-align:left;transition:background-color 120ms ease;box-sizing:border-box}
        .pt-subws-files-btn:hover{background:color-mix(in srgb,var(--foreground) 4%,transparent)}
        .pt-diff-add{color:var(--success,#16a34a);font-variant-numeric:tabular-nums;font-weight:var(--agy-fw-medium,500)}
-@@ -1037,7 +1075,7 @@
+@@ -1037,7 +1081,7 @@
        .pt-subws-file-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:5px 12px;font-size:12px;min-width:0}
        .pt-subws-file-path{font-family:var(--font-mono,monospace);font-size:11.5px;color:var(--foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
        .pt-subws-file-diff{display:inline-flex;align-items:center;gap:6px;flex:none;font-size:11.5px}
@@ -778,7 +1141,7 @@ index 152b485..a7280ee 100644
        .pt-subws-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:64px 20px;text-align:center;color:var(--muted-foreground)}
        .pt-subws-composer-wrap,.pt-subws-composer-inner{max-width:680px;width:100%;margin:0 auto 12px;padding:0 20px;flex:none;box-sizing:border-box}
        .pt-subws-page[data-mode=docked] .pt-subws-composer-wrap,.pt-subws-page[data-mode=docked] .pt-subws-composer-inner{max-width:680px;padding:0 14px;margin-bottom:10px}
-@@ -2904,6 +2942,15 @@
+@@ -2904,6 +2948,15 @@
        if(k==='web_search'||k==='search_web'||k==='fetch_url')return 'web';
        return 'explore';
      };
@@ -794,7 +1157,7 @@ index 152b485..a7280ee 100644
      const formatNativeElapsed=ms=>{
        const total=Math.max(0,Math.floor((Number(ms)||0)/1000));
        const hVal=Math.floor(total/3600);
-@@ -2912,11 +2959,9 @@
+@@ -2912,11 +2965,9 @@
        return hVal>0?`${hVal}h ${mVal}m ${sVal}s`:mVal>0?`${mVal}m ${sVal}s`:`${sVal}s`;
      };
      const renderNativeShimmerText=(label,shimmer)=>h('span',{
@@ -808,7 +1171,7 @@ index 152b485..a7280ee 100644
      const formatSubagentToolGroupLabel=(calls,isRunning)=>{
        const list=Array.isArray(calls)?calls:[];
        if(!list.length)return isRunning?text('正在探索','Exploring'):text('探索记录','Explored');
-@@ -2987,6 +3032,12 @@
+@@ -2987,6 +3038,26 @@
        };
        for(let si=0;si<steps.length;si++){
          const step=steps[si];
@@ -818,10 +1181,24 @@ index 152b485..a7280ee 100644
 +          segments.push({type:'steer',key:`${ti}-steer-${si}`,stepIndex:si,text:steerText});
 +          continue;
 +        }
++        const parentMsg=step?.parentMessage&&typeof step.parentMessage==='object'?step.parentMessage:null;
++        if(parentMsg&&String(parentMsg.text||'').trim()){
++          flushGroup();
++          segments.push({
++            type:'parentMessage',
++            key:`${ti}-pmsg-${si}`,
++            stepIndex:si,
++            msgId:String(parentMsg.msgId||''),
++            text:String(parentMsg.text||'').trim(),
++            needReply:parentMsg.needReply===true,
++            status:String(parentMsg.status||(parentMsg.needReply?'waiting':'sent'))
++          });
++          continue;
++        }
          const thinkText=String(step?.thinking||'').trim();
          const calls=Array.isArray(step?.toolCalls)?step.toolCalls:[];
          const stepText=String(step?.text||'').trim();
-@@ -3159,6 +3210,7 @@
+@@ -3159,6 +3230,7 @@
        const [permPopoverOpen,setPermPopoverOpen]=R.useState(false);
        const [permissionOverrides,setPermissionOverrides]=R.useState(()=>new Map());
        const [sidebarOpen,setSidebarOpen]=R.useState(true);
@@ -829,7 +1206,7 @@ index 152b485..a7280ee 100644
        const [nowMs,setNowMs]=R.useState(()=>Date.now());
        const pageRef=R.useRef?R.useRef(null):R.useState(()=>({current:null}))[0];
        const feedRef=R.useRef?R.useRef(null):R.useState(()=>({current:null}))[0];
-@@ -3208,7 +3260,8 @@
+@@ -3208,7 +3280,8 @@
        const desiredPermIndex=Math.max(0,permOptions.findIndex(opt=>opt.value===desiredPermission));
        const activePermMeta=permOptions[Math.min(desiredPermIndex,allowedPermIndex)];
        const isSelectedRunning=activeIdSet.has(selectedId)&&isActiveRunningWorker(session);
@@ -839,7 +1216,7 @@ index 152b485..a7280ee 100644
        const firstSessionId=String(allItems[0]?.sessionId||'');
        const renderDetailLoading=()=>h('div',{className:'pt-subws-live',role:'status','data-testid':'agy-subws-loading'},subLabel('正在加载对话记录…','Loading conversation…'));
  
-@@ -3266,7 +3319,12 @@
+@@ -3266,7 +3339,12 @@
                }else if(res?.code==='session-not-found'){
                  externalDetailCache.delete(reqId);
                }else return;
@@ -853,7 +1230,7 @@ index 152b485..a7280ee 100644
              }catch{}
            })().finally(()=>pending.details.delete(reqId));
            pending.details.set(reqId,req);
-@@ -3322,13 +3380,35 @@
+@@ -3322,13 +3400,35 @@
        },[selectedId,scopedConvId]);
  
        R.useEffect(()=>{
@@ -892,7 +1269,7 @@ index 152b485..a7280ee 100644
  
        R.useEffect(()=>{
          if(!isSelectedRunning)return;
-@@ -3441,7 +3521,7 @@
+@@ -3441,7 +3541,7 @@
              clearSelectionQuote();
              return;
            }
@@ -901,7 +1278,7 @@ index 152b485..a7280ee 100644
            const active=document?.activeElement;
            if(active){
              if(active.closest?.('[role="dialog"],[role="listbox"],[role="menu"],[data-testid="agy-ext-subagent-ctx-popover"],[data-testid="agy-ext-subagent-speed-popover"],[data-testid="agy-subws-perm-popover"],[data-testid="agy-external-permission-popover"],[data-testid="agy-quick-popover"]'))return;
-@@ -3455,7 +3535,7 @@
+@@ -3455,7 +3555,7 @@
          };
          window.addEventListener('keydown',onKeyDown);
          return()=>{window.removeEventListener?.('keydown',onKeyDown);};
@@ -910,7 +1287,7 @@ index 152b485..a7280ee 100644
  
        const attachQuote=rawText=>{
          const cleaned=normalizeSubagentQuoteText(rawText);
-@@ -3475,6 +3555,39 @@
+@@ -3475,6 +3575,39 @@
          setQuotes(prev=>prev.filter(q=>q.id!==id));
        };
  
@@ -950,7 +1327,7 @@ index 152b485..a7280ee 100644
        const selectSession=sid=>{
          const next=String(sid||'').trim();
          if(!next)return;
-@@ -3483,11 +3596,40 @@
+@@ -3483,11 +3616,40 @@
          if(isDocked)env.selectAuxSubagent?.(next);
        };
  
@@ -992,7 +1369,7 @@ index 152b485..a7280ee 100644
          setSending(true);
          setSendError('');
          setDraft('');
-@@ -3737,38 +3879,49 @@
+@@ -3737,38 +3899,49 @@
          const isFailed=!isRunning&&tc?.ok===false;
          const dataOk=isRunning?undefined:isFailed?'false':'true';
          const name=String(tc?.name||'tool');
@@ -1059,7 +1436,7 @@ index 152b485..a7280ee 100644
          if(NativeK0){
            return h('div',{key:`tc-${toolKey}`,className:'pt-subws-tool','data-ok':dataOk,'data-testid':`agy-subws-tool-${toolKey}`},
              h(NativeK0,{
-@@ -3790,39 +3943,8 @@
+@@ -3790,39 +3963,8 @@
  
        const renderThinkingNode=seg=>{
          const thinkKey=seg.key;
@@ -1101,7 +1478,7 @@ index 152b485..a7280ee 100644
        };
  
        const renderToolGroup=(seg,ti,turnStartedAt)=>{
-@@ -3838,13 +3960,9 @@
+@@ -3838,13 +3980,9 @@
              :renderToolCall(item.tc,ti,item.stepIndex,item.callIndex)));
          const buildTriggerContent=expanded=>h(R.Fragment,null,
            renderNativeShimmerText(groupLabel,Boolean(seg.isActive)&&!expanded),
@@ -1116,7 +1493,7 @@ index 152b485..a7280ee 100644
              h(NativeK0,{
                defaultExpanded:Boolean(seg.isActive),
                isActive:Boolean(seg.isActive),
-@@ -3883,6 +4001,53 @@
+@@ -3883,6 +4021,68 @@
          const isTurnTerminal=['completed','failed','timeout','aborted','stale'].includes(turn?.status);
          const isTurnRunning=isLastTurn&&!isTurnTerminal&&isSelectedRunning;
          const segments=buildSubagentTurnSegments(steps,ti,isTurnRunning,showFinal);
@@ -1140,6 +1517,21 @@ index 152b485..a7280ee 100644
 +              return h('div',{key:`steer-${seg.key}`,className:'pt-ext-user-bubble-row','data-testid':`agy-subws-steer-${seg.key}`},
 +                h('div',{className:'pt-ext-user-bubble-frame'},
 +                  h('div',{className:'pt-ext-user-bubble-inner'},seg.text)));
++            }
++            if(seg.type==='parentMessage'){
++              const statusLabel=seg.needReply
++                ?(seg.status==='replied'
++                    ?text('已回复','Replied')
++                    :(seg.status==='withdrawn'
++                        ?text('已撤回','Withdrawn')
++                        :text('等待回复','Waiting for reply')))
++                :'';
++              return h('div',{key:`pmsg-${seg.key}`,className:'pt-ext-parent-msg-row','data-testid':`agy-subws-pmsg-${seg.key}`},
++                h('div',{className:'pt-ext-parent-msg-card','data-need-reply':seg.needReply?'true':'false'},
++                  h('div',{className:'pt-ext-parent-msg-head'},
++                    h('span',null,seg.needReply?text('向主会话提问','Question to parent'):text('向主会话汇报','Update to parent')),
++                    statusLabel&&h('span',{className:'pt-ext-parent-msg-badge'},statusLabel)),
++                  h('div',{className:'pt-ext-parent-msg-body'},seg.text)));
 +            }
 +            if(seg.type==='thinking')return renderThinkingNode(seg);
 +            if(seg.type==='toolGroup')return renderToolGroup(seg,ti,turn?.startedAt);
@@ -1170,7 +1562,7 @@ index 152b485..a7280ee 100644
          return h('div',{key:turn?.id||`turn-${ti}`,className:'pt-subws-turn','data-testid':`agy-subws-turn-${ti}`},
            rawPrompt&&h('div',{className:'pt-ext-user-bubble-row'},
              h('div',{className:'pt-ext-user-bubble-frame','data-testid':`agy-subws-prompt-frame-${ti}`},
-@@ -3896,11 +4061,8 @@
+@@ -3896,11 +4096,8 @@
                        onClick:()=>setExpandedPrompts(prev=>({...prev,[promptKey]:!prev[promptKey]}))
                      },promptOpen?text('收起','Collapse'):text('展开','Expand')))
                  :h('div',{className:'pt-ext-user-bubble-inner','data-testid':`agy-subws-prompt-${ti}`},rawPrompt))),
@@ -1184,7 +1576,7 @@ index 152b485..a7280ee 100644
            showFinal&&h(NativeSubagentMarkdown,{markdown:finalText,className:'pt-subws-md',testId:`agy-subws-final-${ti}`}),
            turn?.error&&h('div',{className:'pt-proxy-feedback','data-tone':'error',role:'alert','data-testid':`agy-subws-turn-error-${ti}`},String(turn.error)),
            renderChangedFilesCard(turn?.touchedFiles,String(ti)));
-@@ -4058,6 +4220,21 @@
+@@ -4058,6 +4255,21 @@
            h('div',{className:'pt-subws-head-left','data-testid':'agy-ext-subagent-title'},
              h('h1',{className:'pt-subws-title','data-testid':'agy-subws-title','data-pt-tip':roleTitle,'data-pt-tip-place':'bottom'},roleTitle)),
            h('div',{className:'pt-subws-head-right'},
@@ -1206,7 +1598,7 @@ index 152b485..a7280ee 100644
              h(Uy,{
                variant:'ghost',
                size:'sm',
-@@ -4134,8 +4311,8 @@
+@@ -4134,8 +4346,8 @@
                        sessionFiles.length>0&&renderChangedFilesCard(sessionFiles,'session'),
                        isLoadingDetail
                          ?renderDetailLoading()
@@ -1217,7 +1609,7 @@ index 152b485..a7280ee 100644
              h('div',{className:'pt-subws-composer-wrap pt-subws-composer-inner'},
                h('div',{className:'pt-subws-composer'},
                  clearState.error&&h('div',{className:'pt-proxy-feedback','data-tone':'error',role:'alert','data-testid':'agy-subws-clear-error'},clearState.error),
-@@ -4156,9 +4333,13 @@
+@@ -4156,9 +4368,17 @@
                    className:'pt-subws-input',
                    rows:1,
                    value:draft,
@@ -1226,15 +1618,19 @@ index 152b485..a7280ee 100644
 -                  'aria-label':text('向子智能体发消息…','Message subagent…'),
 +                  disabled:!selectedId||(isSelectedRunning&&!canSteerRunning)||sending,
 +                  placeholder:canSteerRunning
-+                    ?text('运行中可输入插话指令（turn/steer）…','Steer running subagent…')
++                    ?(session?.pendingQuestion
++                        ?text('回复子智能体提问（原地回复不打断）…','Reply to subagent question in-place…')
++                        :text('运行中可输入插话指令（turn/steer）…','Steer running subagent…'))
 +                    :text('向子智能体发消息…','Message subagent…'),
 +                  'aria-label':canSteerRunning
-+                    ?text('运行中可输入插话指令（turn/steer）…','Steer running subagent…')
++                    ?(session?.pendingQuestion
++                        ?text('回复子智能体提问（原地回复不打断）…','Reply to subagent question in-place…')
++                        :text('运行中可输入插话指令（turn/steer）…','Steer running subagent…'))
 +                    :text('向子智能体发消息…','Message subagent…'),
                    'data-testid':'agy-ext-subagent-input',
                    onChange:e=>{
                      setDraft(e?.target?.value??'');
-@@ -4198,17 +4379,29 @@
+@@ -4198,17 +4418,29 @@
                        onClick:()=>{void handleCopyResume();}
                      },icon(copiedResume?'check':'terminal',15,{'aria-hidden':true})),
                      isSelectedRunning
@@ -1260,7 +1656,7 @@ index 152b485..a7280ee 100644
 +                            onClick:()=>{void handleSend();}
 +                          },
 +                            icon('arrow_upward',14,{'aria-hidden':true}),
-+                            h('span',null,text('插话','Steer'))),
++                            h('span',null,session?.pendingQuestion?text('回复','Reply'):text('插话','Steer'))),
 +                          h(Uy,{
 +                            variant:'secondary',
 +                            size:'sm',
@@ -1275,7 +1671,7 @@ index 152b485..a7280ee 100644
                        :h(Uy,{
                            variant:'primary',
                            size:'icon',
-@@ -4281,7 +4474,47 @@
+@@ -4281,7 +4513,47 @@
                  active:String(item?.sessionId||'')===selectedId,
                  testIdPrefix:'agy-subws-side-row',
                  onClick:selectSession
@@ -1324,7 +1720,7 @@ index 152b485..a7280ee 100644
      }
      function AuxSubagentTab({sessionId=''}){
        useData();
-@@ -10033,6 +10266,41 @@
+@@ -10033,6 +10305,41 @@
        };
  
        const trustedAdapters=Array.isArray(options?.trustedCompanionAdapters)?options.trustedCompanionAdapters:[];
@@ -1366,7 +1762,7 @@ index 152b485..a7280ee 100644
        const toggleAdapterTrust=(mod,checked)=>{
          const next=checked
            ?[...new Set([...trustedAdapters,mod.id])]
-@@ -10072,6 +10340,23 @@
+@@ -10072,6 +10379,23 @@
              h('a',{href:mod.repoUrl,target:'_blank',rel:'noopener noreferrer','data-testid':`agy-mod-open-${mod.id}`,className:'pt-mod-link'},
                icon('open_in_new',13,{'aria-hidden':true}),
                h('span',null,text('打开仓库','Open repo'))))),
@@ -1486,6 +1882,49 @@ index 06af31a..97ac0c4 100644
        };
        activeConvDeleteCleanup = cleanup;
        const dialog = h(ConversationDeleteDialog, { conversationId, title, onDeleteHandler, onClose: cleanup });
+diff --git a/lib/runtime-control.mjs b/lib/runtime-control.mjs
+index dd5bf19..bec968e 100644
+--- a/lib/runtime-control.mjs
++++ b/lib/runtime-control.mjs
+@@ -68,7 +68,7 @@ function readBoundedJson(request, maxBytes = MAX_EXTERNAL_WAKE_BODY_BYTES) {
+     request.on('error', err => fail(400, 'read-error', err?.message || 'Request stream error'));
+   });
+ }
+-export async function serveRuntime({directory,version,stop,health,onExternalWake,exit=()=>process.exit(0)}){
++export async function serveRuntime({directory,version,stop,health,onExternalWake,onExternalMessage,exit=()=>process.exit(0)}){
+   const token=randomBytes(24).toString('hex'),file=join(directory,`${process.pid}-${randomUUID()}.json`);
+   const server=createServer(async(request,response)=>{
+     if(!hasValidBearer(request.headers.authorization,token)){response.writeHead(403).end();return;}
+@@ -98,6 +98,29 @@ export async function serveRuntime({directory,version,stop,health,onExternalWake
+       }
+       return;
+     }
++    if(request.method==='POST'&&request.url==='/external-worker/message'){
++      response.setHeader('content-type','application/json');
++      if(typeof onExternalMessage!=='function'){
++        response.writeHead(501).end(JSON.stringify({ok:false,code:'message-not-supported',error:'External worker parent messaging is not supported'}));
++        return;
++      }
++      let body;
++      try{body=await readBoundedJson(request,MAX_EXTERNAL_WAKE_BODY_BYTES);}
++      catch(err){
++        const status=Number.isInteger(err?.status)?err.status:400;
++        response.writeHead(status).end(JSON.stringify({ok:false,code:err?.code||'invalid-json',error:err?.message||'Invalid request body'}));
++        return;
++      }
++      try{
++        const result=await onExternalMessage({recipientId:body.recipientId,title:body.title,content:body.content});
++        const status=Number.isInteger(result?.status)?result.status:(result?.ok===true?200:400);
++        const {status:_ignoredStatus,...payload}=(result&&typeof result==='object')?result:{ok:false,code:'message-failed'};
++        response.writeHead(status).end(JSON.stringify(payload));
++      }catch(err){
++        response.writeHead(500).end(JSON.stringify({ok:false,code:'message-error',error:err?.message||String(err)}));
++      }
++      return;
++    }
+     if(request.method==='POST'&&request.url==='/stop'){
+       try{await Promise.race([Promise.resolve().then(()=>stop({purge:request.headers['x-agy-purge']==='true'})),pause(3500)]);response.end('{}');}
+       catch{response.writeHead(500).end('{}');}
 diff --git a/lib/update-manager.mjs b/lib/update-manager.mjs
 index f7c1d43..e2572a4 100644
 --- a/lib/update-manager.mjs
@@ -1537,7 +1976,7 @@ index f7c1d43..e2572a4 100644
      setState('downloading');
      let expected=asset.sha256;
 diff --git a/scripts/external-agent-mcp.mjs b/scripts/external-agent-mcp.mjs
-index 3161b7a..6d9a8aa 100644
+index 3161b7a..898370d 100644
 --- a/scripts/external-agent-mcp.mjs
 +++ b/scripts/external-agent-mcp.mjs
 @@ -223,7 +223,7 @@ export const TOOLS = [
@@ -1556,7 +1995,7 @@ index 3161b7a..6d9a8aa 100644
 +  },
 +  {
 +    name: 'external_steer_worker',
-+    description: 'Send a live mid-flight steering instruction (turn/steer) to a currently running external subagent worker (such as Codex App-Server) without interrupting or restarting its turn.',
++    description: 'Send a live mid-flight steering instruction or in-place reply to a currently running external subagent worker (such as Codex App-Server) without interrupting or restarting its turn. When a worker asks a question via <SYSTEM_MESSAGE>, call this tool to reply in-place.',
 +    inputSchema: {
 +      type: 'object',
 +      properties: {
@@ -1586,6 +2025,31 @@ index 3161b7a..6d9a8aa 100644
        } else {
          return {
            isError: true,
+diff --git a/sidecars/inspector/main.mjs b/sidecars/inspector/main.mjs
+index f832dc0..0450625 100644
+--- a/sidecars/inspector/main.mjs
++++ b/sidecars/inspector/main.mjs
+@@ -6,6 +6,7 @@ import { flushPendingAnalyticsWrites } from '../../lib/analytics.mjs';
+ import { startNativeIntegration } from '../../lib/native-host.mjs';
+ import { serveRuntime } from '../../lib/runtime-control.mjs';
+ import { handleSidecarExternalWake, isAgentApiWakeAvailable, reconcileDeadWorkerBatches } from '../../lib/external-wakeup.mjs';
++import { handleSidecarExternalMessage } from '../../lib/external-wakeup.mjs';
+ import { installationPaths, repairInstalledWakeupHook, markHostManagedSidecar, inspectPendingInstallRecovery } from '../../lib/lifecycle.mjs';
+ import { createSettingsStore, DEFAULT_SETTINGS } from '../../lib/settings.mjs';
+ import { createExchangeRateStore } from '../../lib/pricing.mjs';
+@@ -354,6 +355,12 @@ if (isDirectRun) {
+       generation,
+       wakeToken,
+       env: process.env
++    }),
++    onExternalMessage: ({ recipientId, title, content }) => handleSidecarExternalMessage({
++      recipientId,
++      title,
++      content,
++      env: process.env
+     })
+   });
+   for (const event of ['SIGINT', 'SIGTERM']) {
 diff --git a/skills/external-subagent/SKILL.md b/skills/external-subagent/SKILL.md
 index e4b79c3..bc070a0 100644
 --- a/skills/external-subagent/SKILL.md
@@ -1599,3 +2063,234 @@ index e4b79c3..bc070a0 100644
  
  - **Fast tasks (< `waitMs`)**: complete inline in a single call and return `{ ok: true, status: "completed", text, touchedFiles, ... }`.
  - **Native reactive wakeup (`wakeArmed: true`, `wakeMode: "push"`)**:
+diff --git a/tests/external-parent-message.test.mjs b/tests/external-parent-message.test.mjs
+new file mode 100644
+index 0000000..52e2816
+--- /dev/null
++++ b/tests/external-parent-message.test.mjs
+@@ -0,0 +1,225 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import {
++  buildSafeParentMessageEnvelope,
++  buildSafeParentMessageTitle,
++  dispatchParentMessageViaSidecarOrLocal,
++  handleSidecarExternalMessage
++} from '../lib/external-wakeup.mjs';
++import { serveRuntime } from '../lib/runtime-control.mjs';
++import { runCompanionAdapterExec } from '../lib/companion-adapter-bridge.mjs';
++import { createExternalAgentService } from '../lib/external-agent.mjs';
++
++test('buildSafeParentMessageEnvelope formats metadata, next step, and enforces length budget', () => {
++  const titleAsk = buildSafeParentMessageTitle({ role: 'Codex Worker', needReply: true });
++  assert.match(titleAsk, /Question \(Reply Needed\)/);
++  const titleInfo = buildSafeParentMessageTitle({ role: 'Codex Worker', needReply: false });
++  assert.match(titleInfo, /Update/);
++
++  const longMsg = 'A'.repeat(3000);
++  const env = buildSafeParentMessageEnvelope({
++    sessionId: 'mod_test123',
++    role: 'Codex Worker',
++    msgId: 'pm-abcd1234',
++    message: longMsg,
++    needReply: true
++  });
++  assert.ok(env.length <= 1800, `expected <= 1800, got ${env.length}`);
++  assert.match(env, /"event":"external_worker_message"/);
++  assert.match(env, /"sessionId":"mod_test123"/);
++  assert.match(env, /"msgId":"pm-abcd1234"/);
++  assert.match(env, /"needReply":true/);
++  assert.match(env, /external_steer_worker\(\{ sessionId: "mod_test123"/);
++});
++
++test('Sidecar POST /external-worker/message authenticates and dispatches agentapi send-message', async () => {
++  const dir = mkdtempSync(join(tmpdir(), 'pt-pmsg-rt-'));
++  const runtimeDir = join(dir, 'runtime');
++  const calls = [];
++  const fakeEnv = {
++    ANTIGRAVITY_AGENTAPI_EXE: 'C:\\fake\\agy.exe',
++    ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:42123'
++  };
++  const close = await serveRuntime({
++    directory: runtimeDir,
++    version: '1.0.0',
++    stop: async () => {},
++    health: async () => ({ ok: true }),
++    onExternalMessage: ({ recipientId, title, content }) => handleSidecarExternalMessage({
++      recipientId,
++      title,
++      content,
++      env: fakeEnv,
++      execFileFn: async (exe, args) => {
++        calls.push({ exe, args });
++        return { stdout: '', stderr: '' };
++      }
++    })
++  });
++
++  try {
++    const res = await dispatchParentMessageViaSidecarOrLocal({
++      dataDir: dir,
++      runtimeDir,
++      recipientId: '527f6358-563e-4c24-b094-672d6c77c079',
++      title: 'Codex Worker Question (Reply Needed)',
++      content: 'Should I use route A or route B?'
++    });
++    assert.equal(res.ok, true);
++    assert.equal(res.via, 'sidecar');
++    assert.equal(calls.length, 1);
++    assert.equal(calls[0].exe, 'C:\\fake\\agy.exe');
++    assert.deepEqual(calls[0].args, [
++      'agentapi',
++      'send-message',
++      '--title',
++      'Codex Worker Question (Reply Needed)',
++      '527f6358-563e-4c24-b094-672d6c77c079',
++      'Should I use route A or route B?'
++    ]);
++  } finally {
++    await close();
++    rmSync(dir, { recursive: true, force: true });
++  }
++});
++
++test('End-to-end companion parent_message -> <SYSTEM_MESSAGE> push -> in-place steer reply', async () => {
++  const dir = mkdtempSync(join(tmpdir(), 'pt-pmsg-e2e-'));
++  const runtimeDir = join(dir, 'runtime');
++  const adapterFile = join(dir, 'mock-adapter.mjs');
++  writeFileSync(join(dir, 'settings.json'), JSON.stringify({
++    externalSubagents: true,
++    trustedCompanionAdapters: ['test-mod']
++  }), 'utf8');
++  const sentMessages = [];
++  const fakeEnv = {
++    ...process.env,
++    ANTIGRAVITY_AGENTAPI_EXE: 'C:\\fake\\agy.exe',
++    ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:42123'
++  };
++
++  // Mock companion adapter that emits a parent_message(needReply: true) and waits for steer reply before finishing.
++  writeFileSync(adapterFile, `
++import readline from 'node:readline';
++const rl = readline.createInterface({ input: process.stdin });
++let first = true;
++rl.on('line', (line) => {
++  const msg = JSON.parse(line);
++  if (first) {
++    first = false;
++    process.stdout.write(JSON.stringify({ type: 'init', sessionId: 'thread-mock-1', model: 'mock-codex' }) + '\\n');
++    process.stdout.write(JSON.stringify({
++      type: 'parent_message',
++      msgId: 'pm-11223344',
++      message: 'Should I keep legacy fallback?',
++      needReply: true,
++      waitSec: 30,
++      at: new Date().toISOString()
++    }) + '\\n');
++    return;
++  }
++  if (msg.action === 'steer') {
++    process.stdout.write(JSON.stringify({ type: 'steer', text: msg.instruction, replyToMsgId: 'pm-11223344' }) + '\\n');
++    process.stdout.write(JSON.stringify({ type: 'done', text: 'Used parent answer: ' + msg.instruction, sessionId: 'thread-mock-1' }) + '\\n');
++    rl.close();
++    process.exit(0);
++  }
++});
++`, 'utf8');
++
++  let resolveGotPush;
++  const gotPushPromise = new Promise(resolve => { resolveGotPush = resolve; });
++
++  const close = await serveRuntime({
++    directory: runtimeDir,
++    version: '1.0.0',
++    stop: async () => {},
++    health: async () => ({ ok: true }),
++    onExternalMessage: ({ recipientId, title, content }) => handleSidecarExternalMessage({
++      recipientId,
++      title,
++      content,
++      env: fakeEnv,
++      execFileFn: async (exe, args) => {
++        sentMessages.push({ exe, args });
++        resolveGotPush({ exe, args });
++        return { stdout: '', stderr: '' };
++      }
++    })
++  });
++
++  const adapter = {
++    id: 'mock-codex',
++    modId: 'test-mod',
++    displayName: 'Mock Codex',
++    defaultModel: 'mock-codex',
++    entryPath: adapterFile,
++    trusted: true,
++    capabilities: { steer: true, resume: true, permissions: ['read-only', 'workspace-write'] }
++  };
++
++  const service = createExternalAgentService({
++    dataDir: dir,
++    env: fakeEnv,
++    discoverCompanionAdaptersFn: () => ({ adapters: [adapter] }),
++    probeCompanionAdapterFn: async () => ({
++      available: true,
++      probed: true,
++      defaultModel: 'mock-codex',
++      models: [{ model: 'mock-codex' }]
++    }),
++    runCompanionAdapterExecFn: runCompanionAdapterExec
++  });
++
++  try {
++    const runPromise = service.runWorker({
++      target: 'mod:mock-codex::default',
++      prompt: 'Check fallback strategy',
++      cwd: dir,
++      permission: 'read-only',
++      role: 'Codex Reviewer',
++      initialSessionId: 'mod_e2e_test_1',
++      parentConversationId: '527f6358-563e-4c24-b094-672d6c77c079'
++    });
++
++    const pushed = await Promise.race([
++      gotPushPromise,
++      runPromise.then(
++        res => { throw new Error(`Worker finished early without pushing parent message: ${JSON.stringify(res)}`); },
++        err => { throw err; }
++      ),
++      new Promise((_, rej) => setTimeout(() => rej(new Error('Timed out waiting for <SYSTEM_MESSAGE> push')), 5000))
++    ]);
++
++    assert.equal(sentMessages.length, 1);
++    assert.equal(pushed.args[4], '527f6358-563e-4c24-b094-672d6c77c079');
++    assert.match(pushed.args[5], /Should I keep legacy fallback\?/);
++    assert.match(pushed.args[5], /external_steer_worker\(\{ sessionId: "mod_e2e_test_1"/);
++
++    // Parent replies in-place via steerWorker
++    const steerRes = service.steerWorker({
++      sessionId: 'mod_e2e_test_1',
++      instruction: 'Yes, keep the legacy fallback.'
++    });
++    assert.equal(steerRes.ok, true);
++    assert.equal(steerRes.repliedToPendingQuestion, true);
++
++    const finalRes = await runPromise;
++    assert.equal(finalRes.status, 'completed');
++    assert.equal(finalRes.text, 'Used parent answer: Yes, keep the legacy fallback.');
++    assert.equal(finalRes.pendingQuestion ?? null, null);
++    const saved = JSON.parse(readFileSync(join(dir, 'external-workers', 'sessions', 'mod_e2e_test_1.json'), 'utf8'));
++    const steps = saved?.turns?.[0]?.steps || [];
++    const pMsgStep = steps.find(s => s.parentMessage?.msgId === 'pm-11223344');
++    assert.ok(pMsgStep, 'Expected parentMessage step recorded for UI');
++    assert.equal(pMsgStep.parentMessage.status, 'replied');
++    const steerStep = steps.find(s => s.steer === 'Yes, keep the legacy fallback.');
++    assert.ok(steerStep, 'Expected steer reply step recorded for UI');
++  } finally {
++    await close();
++    rmSync(dir, { recursive: true, force: true });
++  }
++});

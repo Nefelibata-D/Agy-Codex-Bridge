@@ -6,6 +6,7 @@
  * job persistence for the Codex Bridge dashboard, and cascade delete.
  */
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -21,6 +22,55 @@ import { normalizeWindowsDrive, resolveWorkspaceRoot } from "./lib/workspace.mjs
 
 const SERVICE_NAME = "antigravity_codex_appserver_adapter";
 const DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh"];
+
+const PARENT_BRIDGE_DYNAMIC_TOOLS = [
+  {
+    type: "function",
+    name: "notify_parent",
+    description:
+      "Send an important finding, blocker, or question to the parent Antigravity (Gemini) agent. Leave needReply false for one-way notifications. Set needReply true only when you need a decision or clarification from the parent (waits up to 90s for an in-place reply; if it times out, the question remains queued and you can either continue independent work or call withdraw_question to cancel it). Do NOT use this for routine step-by-step progress.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        message: {
+          type: "string",
+          description: "Concise finding, blocker, or question for the parent Antigravity agent."
+        },
+        needReply: {
+          type: "boolean",
+          description: "Wait up to 90s for an in-place reply from the parent agent (default false)."
+        },
+        waitSec: {
+          type: "number",
+          description: "Optional wait timeout in seconds when needReply is true (default 90, range 5-90)."
+        }
+      },
+      required: ["message"]
+    }
+  },
+  {
+    type: "function",
+    name: "withdraw_question",
+    description:
+      "Withdraw a previously sent pending question (for example after a 90s wait timeout when you no longer need a parent reply) so the parent agent does not act on an obsolete question.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        msgId: {
+          type: "string",
+          description: "The msgId returned by notify_parent."
+        }
+      },
+      required: ["msgId"]
+    }
+  }
+];
+
+const PARENT_BRIDGE_DEVELOPER_INSTRUCTIONS =
+  "You are running as a Codex subagent for a parent Antigravity (Gemini) agent. " +
+  "You have dynamic tools `notify_parent` and `withdraw_question` to message the parent agent mid-run. " +
+  "Only call `notify_parent` for genuinely important findings, blockers, or decisions (`needReply: true` to wait up to 90s for an in-place reply, `needReply: false` for a one-way heads-up). " +
+  "Never call `notify_parent` for routine progress updates.";
 
 function emit(obj) {
   process.stdout.write(`${JSON.stringify(obj)}\n`);
@@ -340,9 +390,190 @@ async function handleRun(req, stdinReader) {
   const reasoningBuffers = new Map();
   const cmdOutputBuffers = new Map();
   const activeTools = new Map();
+  const pendingQuestions = new Map();
+
+  function clearAllPendingQuestions(reason = "turn-ended") {
+    for (const [, entry] of pendingQuestions) {
+      if (entry.timer) {
+        clearTimeout(entry.timer);
+        entry.timer = null;
+      }
+      if (entry.resolveWait) {
+        const resolve = entry.resolveWait;
+        entry.resolveWait = null;
+        resolve({
+          ok: false,
+          msgId: entry.msgId,
+          status: reason
+        });
+      }
+    }
+    pendingQuestions.clear();
+  }
+
+  function findOldestPendingQuestion(statusFilter) {
+    for (const [, entry] of pendingQuestions) {
+      if (entry.status === statusFilter) {
+        return entry;
+      }
+    }
+    return null;
+  }
+
+  async function executeDynamicTool(toolName, rawArgs) {
+    let args = rawArgs;
+    if (typeof args === "string") {
+      try {
+        args = JSON.parse(args);
+      } catch {
+        args = {};
+      }
+    }
+    if (!args || typeof args !== "object" || Array.isArray(args)) {
+      args = {};
+    }
+
+    if (toolName === "notify_parent") {
+      const message = typeof args.message === "string" ? args.message.trim() : "";
+      if (!message) {
+        return {
+          success: false,
+          contentItems: [{ type: "inputText", text: JSON.stringify({ ok: false, error: "message is required" }) }]
+        };
+      }
+      const needReply = args.needReply === true;
+      const waitSec = Math.min(90, Math.max(5, Number(args.waitSec) || 90));
+      const msgId = `pm-${crypto.randomBytes(4).toString("hex")}`;
+      const at = nowIso();
+
+      emit({
+        type: "parent_message",
+        msgId,
+        message,
+        needReply,
+        waitSec: needReply ? waitSec : 0,
+        at
+      });
+      appendJobStep(workspaceRoot, job.id, {
+        type: "parent_message",
+        msgId,
+        message,
+        needReply
+      });
+      updateJob(workspaceRoot, job.id, {
+        lastProgress: needReply
+          ? `等待主会话回复：${shorten(message, 60)}`
+          : `已汇报主会话：${shorten(message, 60)}`
+      });
+      appendJobLog(job.logFile, `NOTIFY_PARENT (${msgId}, needReply=${needReply}): ${shorten(message, 160)}`);
+
+      if (!needReply) {
+        return {
+          success: true,
+          contentItems: [
+            {
+              type: "inputText",
+              text: JSON.stringify({ ok: true, msgId, delivered: true, needReply: false })
+            }
+          ]
+        };
+      }
+
+      const waitResult = await new Promise((resolve) => {
+        const entry = {
+          msgId,
+          message,
+          createdAt: at,
+          status: "waiting",
+          resolveWait: resolve,
+          timer: null
+        };
+        entry.timer = setTimeout(() => {
+          entry.timer = null;
+          if (entry.status !== "waiting") return;
+          entry.status = "pending_timeout";
+          entry.resolveWait = null;
+          appendJobLog(job.logFile, `NOTIFY_PARENT (${msgId}) wait timed out after ${waitSec}s; kept queued`);
+          resolve({
+            ok: true,
+            msgId,
+            status: "timeout",
+            pending: true,
+            note: "Parent did not reply within the wait window. The question remains queued; you can continue independent work or call withdraw_question(msgId) if no longer needed."
+          });
+        }, waitSec * 1000);
+        entry.timer.unref?.();
+        pendingQuestions.set(msgId, entry);
+      });
+
+      return {
+        success: true,
+        contentItems: [{ type: "inputText", text: JSON.stringify(waitResult) }]
+      };
+    }
+
+    if (toolName === "withdraw_question") {
+      const msgId = typeof args.msgId === "string" ? args.msgId.trim() : "";
+      if (!msgId) {
+        return {
+          success: false,
+          contentItems: [{ type: "inputText", text: JSON.stringify({ ok: false, error: "msgId is required" }) }]
+        };
+      }
+      const entry = pendingQuestions.get(msgId);
+      if (entry) {
+        if (entry.timer) {
+          clearTimeout(entry.timer);
+          entry.timer = null;
+        }
+        entry.status = "withdrawn";
+        if (entry.resolveWait) {
+          const resolve = entry.resolveWait;
+          entry.resolveWait = null;
+          resolve({ ok: true, msgId, status: "withdrawn" });
+        }
+        pendingQuestions.delete(msgId);
+      }
+      emit({ type: "parent_question_withdrawn", msgId, at: nowIso() });
+      appendJobLog(job.logFile, `WITHDRAW_QUESTION (${msgId})`);
+      return {
+        success: true,
+        contentItems: [{ type: "inputText", text: JSON.stringify({ ok: true, msgId, withdrawn: true }) }]
+      };
+    }
+
+    return {
+      success: false,
+      contentItems: [{ type: "inputText", text: JSON.stringify({ ok: false, error: `Unsupported dynamic tool: ${toolName}` }) }]
+    };
+  }
 
   try {
     client = await connectAppServer(alignedCwd, workspaceRoot);
+
+    if (typeof client.setServerRequestHandler === "function") {
+      client.setServerRequestHandler((message) => {
+        if (message?.method === "item/tool/call") {
+          const params = message.params || {};
+          executeDynamicTool(params.tool, params.arguments)
+            .then((result) => {
+              client.respondServerRequest(message.id, result);
+            })
+            .catch((err) => {
+              client.respondServerRequest(message.id, {
+                success: false,
+                contentItems: [{ type: "inputText", text: JSON.stringify({ ok: false, error: err?.message || String(err) }) }]
+              });
+            });
+          return;
+        }
+        client.rejectServerRequest(
+          message.id,
+          -32601,
+          `Server request ${message.method} is not supported in non-interactive mode.`
+        );
+      });
+    }
 
     if (threadId) {
       const resumed = await client.request("thread/resume", {
@@ -354,14 +585,35 @@ async function handleRun(req, stdinReader) {
       });
       threadId = resumed?.thread?.id ?? threadId;
     } else {
-      const started = await client.request("thread/start", {
+      const startParams = {
         cwd: alignedCwd,
         model,
         approvalPolicy: "never",
         sandbox,
         serviceName: SERVICE_NAME,
-        ephemeral: Boolean(req.ephemeral)
-      });
+        ephemeral: Boolean(req.ephemeral),
+        dynamicTools: PARENT_BRIDGE_DYNAMIC_TOOLS,
+        developerInstructions: PARENT_BRIDGE_DEVELOPER_INSTRUCTIONS
+      };
+      let started;
+      try {
+        started = await client.request("thread/start", startParams);
+      } catch (startErr) {
+        const errMsg = String(startErr?.message || "");
+        if (startErr?.rpcCode === -32602 || /dynamicTools|developerInstructions|unknown field/i.test(errMsg)) {
+          appendJobLog(job.logFile, `thread/start dynamicTools fallback: ${shorten(errMsg, 120)}`);
+          started = await client.request("thread/start", {
+            cwd: alignedCwd,
+            model,
+            approvalPolicy: "never",
+            sandbox,
+            serviceName: SERVICE_NAME,
+            ephemeral: Boolean(req.ephemeral)
+          });
+        } else {
+          throw startErr;
+        }
+      }
       threadId = started?.thread?.id;
       if (!threadId) {
         throw new Error("codex app-server did not return a threadId.");
@@ -655,6 +907,35 @@ async function handleRun(req, stdinReader) {
           }
           break;
         }
+        case "broker/serverRequest": {
+          const pendingId = msg.params?.pendingId;
+          const reqMethod = msg.params?.method;
+          const reqParams = msg.params?.params || {};
+          if (!pendingId) break;
+          if (reqMethod === "item/tool/call") {
+            executeDynamicTool(reqParams.tool, reqParams.arguments)
+              .then((result) => client.request("broker/respond", { pendingId, result }))
+              .catch((err) =>
+                client
+                  .request("broker/respond", {
+                    pendingId,
+                    result: {
+                      success: false,
+                      contentItems: [{ type: "inputText", text: JSON.stringify({ ok: false, error: err?.message || String(err) }) }]
+                    }
+                  })
+                  .catch(() => {})
+              );
+          } else {
+            client
+              .request("broker/respond", {
+                pendingId,
+                error: { code: -32601, message: `Unsupported server request in adapter: ${reqMethod}` }
+              })
+              .catch(() => {});
+          }
+          break;
+        }
         case "turn/completed": {
           const turn = msg.params?.turn;
           resolveTurn(turn || { status: "completed" });
@@ -673,7 +954,43 @@ async function handleRun(req, stdinReader) {
         }
         if (cmd?.action !== "steer") return;
         const instruction = typeof cmd.instruction === "string" ? cmd.instruction.trim() : "";
-        if (!instruction || !threadId || !currentTurnId || !client) return;
+        if (!instruction || !threadId || !client) return;
+
+        // 1. If Codex is currently waiting on a pending notify_parent(needReply: true), reply in-place without turn/steer!
+        const waitingQ = findOldestPendingQuestion("waiting");
+        if (waitingQ) {
+          if (waitingQ.timer) {
+            clearTimeout(waitingQ.timer);
+            waitingQ.timer = null;
+          }
+          waitingQ.status = "replied";
+          const resolve = waitingQ.resolveWait;
+          waitingQ.resolveWait = null;
+          pendingQuestions.delete(waitingQ.msgId);
+          emit({ type: "steer", text: instruction, replyToMsgId: waitingQ.msgId });
+          appendJobStep(workspaceRoot, job.id, { type: "steer", text: instruction, replyToMsgId: waitingQ.msgId });
+          updateJob(workspaceRoot, job.id, (cur) => ({
+            ...cur,
+            steers: [...(cur.steers ?? []), { at: nowIso(), instruction, replyToMsgId: waitingQ.msgId }],
+            lastProgress: `已原地回复：${shorten(instruction, 60)}`
+          }));
+          appendJobLog(job.logFile, `PARENT_REPLY (${waitingQ.msgId}) -> ${instruction}`);
+          if (resolve) {
+            resolve({ ok: true, msgId: waitingQ.msgId, status: "replied", reply: instruction });
+          }
+          return;
+        }
+
+        // 2. If a previous question timed out and remained queued, mark it resolved and deliver via turn/steer.
+        const timedOutQ = findOldestPendingQuestion("pending_timeout");
+        let resolvedTimedOutMsgId = "";
+        if (timedOutQ) {
+          resolvedTimedOutMsgId = timedOutQ.msgId;
+          pendingQuestions.delete(timedOutQ.msgId);
+          emit({ type: "parent_question_resolved", msgId: resolvedTimedOutMsgId });
+        }
+
+        if (!currentTurnId) return;
         client
           .request("turn/steer", {
             threadId,
@@ -681,8 +998,16 @@ async function handleRun(req, stdinReader) {
             input: [{ type: "text", text: instruction, text_elements: [] }]
           })
           .then(() => {
-            emit({ type: "steer", text: instruction });
-            appendJobStep(workspaceRoot, job.id, { type: "steer", text: instruction });
+            emit({
+              type: "steer",
+              text: instruction,
+              ...(resolvedTimedOutMsgId ? { replyToMsgId: resolvedTimedOutMsgId } : {})
+            });
+            appendJobStep(workspaceRoot, job.id, {
+              type: "steer",
+              text: instruction,
+              ...(resolvedTimedOutMsgId ? { replyToMsgId: resolvedTimedOutMsgId } : {})
+            });
             updateJob(workspaceRoot, job.id, (cur) => ({
               ...cur,
               steers: [...(cur.steers ?? []), { at: nowIso(), instruction }],
@@ -753,6 +1078,7 @@ async function handleRun(req, stdinReader) {
         ...(lastUsage ? { lastUsage } : {})
       });
     } finally {
+      clearAllPendingQuestions("turn-ended");
       unsubscribe();
     }
   } catch (error) {

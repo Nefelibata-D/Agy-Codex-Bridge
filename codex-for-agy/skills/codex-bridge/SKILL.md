@@ -29,14 +29,16 @@ Do **not** inspect `mcp/agy-powertools_external/*.json`, `external-subagent/SKIL
 - Use `waitMs: 0` when you want immediate background launch (e.g. to steer mid-flight or run parallel workers); otherwise omit `waitMs` to wait synchronously up to the default timeout.
 - To continue an existing conversation after a turn finishes, pass the previous `sessionId` alongside the new `prompt` (reuses the same persistent Codex thread via `thread/resume`).
 
-### Mid-flight steer while running (`external_steer_worker`)
+### Mid-flight steer or in-place reply (`external_steer_worker`)
 ```json
 {
   "sessionId": "<active sessionId>",
-  "instruction": "Mid-flight course correction or extra constraint"
+  "instruction": "Mid-flight course correction or answer to Codex's question"
 }
 ```
-- Injects live `turn/steer` into the running Codex turn without restarting or interrupting it.
+- When Codex is waiting on a `notify_parent(needReply: true)` question (delivered to the parent Antigravity conversation as a `<SYSTEM_MESSAGE>`), calling `external_steer_worker` replies **in-place** without interrupting or restarting its turn.
+- Otherwise, it injects live `turn/steer` into the running Codex turn.
+- Running Codex workers have native dynamic tools `notify_parent` (one-way heads-up or up to 90s wait for parent reply) and `withdraw_question` (cancel a timed-out question).
 
 ### Wait for background worker(s) (`external_wait_workers`)
 ```json

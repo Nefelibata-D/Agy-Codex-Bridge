@@ -7,7 +7,7 @@ description: Delegate tasks, architecture reviews, second-opinion analysis, or m
 
 ## Mandatory Routing Rules (NEVER Bypass MCP)
 
-1. **ALWAYS** use the `agy_for_codex` MCP tools (`agy_run`, `agy_status`, `agy_wait`, `agy_steer`, `agy_cancel`, `agy_list`, `agy_logs`) for every Gemini / Antigravity request.
+1. **ALWAYS** use the `agy_for_codex` MCP tools (`agy_run`, `agy_status`, `agy_wait`, `agy_steer`, `agy_permission`, `agy_cancel`, `agy_list`, `agy_logs`) for every Gemini / Antigravity request.
 2. **NEVER** run `agy`, `agy acp`, `gemini`, or `agy-for-codex` commands in a shell to talk to Gemini.
 3. **NEVER** send direct HTTP requests (`curl`, `Invoke-RestMethod`, `fetch`, Node/Python scripts) to the local broker or read/edit its internal state files directly.
 4. **NEVER** wrap Gemini calls inside Codex `spawn_agent` or subagent shell wrappers — bypassing MCP breaks Codex Desktop's live Gemini panel, user approval cards, and mid-flight UI steering.
@@ -17,9 +17,10 @@ description: Delegate tasks, architecture reviews, second-opinion analysis, or m
 
 | Tool | Purpose |
 | :--- | :--- |
-| `agy_run` | Start a new Gemini subagent or continue an existing one (`taskId`). |
-| `agy_status` | Check a subagent's incremental progress summary (`phase`, `context`, brief `recentActions`, `plan`, visible `outputPreview`, `childMessages`, `pendingQuestion`) or `wait: true` for completion/questions. |
-| `agy_wait` | Wait until any running Gemini subagent completes or sends a `pendingQuestion` needing your reply. |
+| `agy_run` | Start a new Gemini subagent (with a short custom `name`) or continue an existing one (`taskId`). |
+| `agy_status` | Check a subagent's incremental progress summary (`phase`, `context`, brief `recentActions`, `plan`, visible `outputPreview`, `childMessages`, `pendingPermission`, `pendingQuestion`) or `wait: true` for completion/events. |
+| `agy_wait` | Wait until any running Gemini subagent completes, raises a `pendingPermission` to review, or sends a `pendingQuestion` needing your reply. |
+| `agy_permission` | Review and approve or deny a subagent's `pendingPermission` (`allow_once`, `allow_always`, `deny`, `deny_always`, `cancel`) and continue waiting. |
 | `agy_steer` | Reply in-place to a waiting `pendingQuestion` (without cancelling the turn) or redirect a running Gemini subagent mid-flight. |
 | `agy_list` | List active and recent Gemini subagents (use to recover after disconnects or find `taskId`). |
 | `agy_cancel` | Cancel a running Gemini subagent. |
@@ -27,9 +28,9 @@ description: Delegate tasks, architecture reviews, second-opinion analysis, or m
 
 ## Best Practices
 
-1. **Always pass `cwd` and a concise `title`**:
+1. **Always pass `cwd` and invent a short `name`**:
    - Set `cwd` to the current project root so Gemini reads the right repository.
-   - Set `title` to a short 2–5 word task label (displayed in Codex's right panel and Summary drawer).
+   - Give every new subagent a crisp, memorable `name` (1–3 words or 2–6 CJK chars, e.g. `"Window fix"`, `"Schema audit"`, `"索引核查"`) rather than a full sentence — displayed prominently beside its icon in Codex's subagent list.
 2. **Choose `wait` intentionally**:
    - **Default `wait: true`** (recommended) for Q&A, code review, architecture debates, and multi-turn back-and-forth.
    - Use **`wait: false`** when you want to do concurrent local work or manage multiple Gemini subagents manually, then call `agy_status({ taskId, wait: true })` when ready.
@@ -42,10 +43,11 @@ description: Delegate tasks, architecture reviews, second-opinion analysis, or m
      - You need a **fresh, unbiased independent review / second opinion** (reusing an old session causes anchoring bias from earlier conclusions).
      - The existing session has grown long or heavy (e.g., `context` > ~40–50% or many turns) — a clean session is faster, sharper, and avoids context drift.
      - Running parallel independent workstreams (each workstream gets its own fresh `agy_run`).
-4. **Choose the right permission `mode`**:
+4. **Choose the right permission `mode` & review permissions proactively**:
    - `"plan"`: Read-only analysis, code review, architecture discussion, planning (recommended default for reviews).
-   - `"default"` or `"accept-edits"`: When Gemini may edit files or run commands that should prompt the user in Codex Desktop's approval card.
+   - `"default"` or `"accept-edits"`: When Gemini may edit files or run commands that require approval.
    - `"auto"`: Only when the user explicitly asks for fully autonomous execution without approval prompts.
+   - **Proactive Codex permission review**: `agy_run(wait: true)`, `agy_status(wait: true)`, `agy_steer(wait: true)`, `agy_permission(wait: true)`, and `agy_wait()` wake immediately when Gemini raises a `pendingPermission`. Inspect `title`, `kind`, `target`, and `options`, then call `agy_permission({ taskId, permId?, decision, wait: true })` to approve safe, in-scope operations (`allow_once` / `allow_always`) or deny unsafe/out-of-scope ones (`deny` / `deny_always` / `cancel`). For high-risk or irreversible actions where human confirmation is safer, leave it pending and tell the user the approval card is waiting in Codex UI.
 5. **Parent ↔ Child questions, mid-flight steer & user intervention**:
    - Gemini can proactively send important notices (`childMessages`) or ask a blocking question (`pendingQuestion`, waiting up to 90s). `agy_run(wait: true)`, `agy_status(wait: true)`, and `agy_wait()` wake immediately on `pendingQuestion`.
    - Reply via `agy_steer({ taskId, prompt })`: while Gemini is within the 90s wait window, your answer is delivered in-place without cancelling its turn; if 90s already elapsed and Gemini kept the question queued while doing other work, `agy_steer` delivers your answer and resumes.
