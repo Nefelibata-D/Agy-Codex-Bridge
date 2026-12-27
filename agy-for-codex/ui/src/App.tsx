@@ -1284,6 +1284,7 @@ export default function App() {
   const [nowTick, setNowTick] = useState(Date.now());
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [scrollBottomNonce, setScrollBottomNonce] = useState(0);
   const usageRef = useOutsideClose(usageOpen, () => setUsageOpen(false));
 
   useEffect(() => {
@@ -1293,6 +1294,7 @@ export default function App() {
         setSelectedTaskId(tid);
         setDraftMode(false);
         setView('detail');
+        setScrollBottomNonce((n) => n + 1);
       }
     };
     const onActiveConv = (ev: Event) => {
@@ -1377,13 +1379,33 @@ export default function App() {
     return visibleTasks[0] || null;
   }, [draftMode, selectedTaskId, visibleTasks, snap.tasks]);
 
+  // Unconditionally jump to bottom when opening or switching a chat
+  useEffect(() => {
+    if (view !== 'detail' || draftMode || !currentTask?.id) return;
+    const snapToBottom = () => {
+      const el = scrollRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    };
+    snapToBottom();
+    const raf1 = window.requestAnimationFrame(() => {
+      snapToBottom();
+      window.requestAnimationFrame(snapToBottom);
+    });
+    const t = window.setTimeout(snapToBottom, 80);
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      window.clearTimeout(t);
+    };
+  }, [view, currentTask?.id, draftMode, scrollBottomNonce]);
+
+  // Sticky auto-scroll during live streaming only when user is already near bottom
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el || view !== 'detail') return;
-    if (el.scrollHeight - el.scrollTop - el.clientHeight < 90) {
+    if (!el || view !== 'detail' || draftMode) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 120) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [currentTask?.updatedAt, view]);
+  }, [currentTask?.updatedAt, currentTask?.timeline?.length, view, draftMode]);
 
   const modelFamilies = useMemo<ModelFamily[]>(() => {
     const geminiOnly = snap.availableModels.filter(
@@ -1901,7 +1923,7 @@ export default function App() {
                     }
 
                     const lastSeg = rawSegs.length > 0 ? rawSegs[rawSegs.length - 1] : null;
-                    const trailingAnswer = lastSeg && lastSeg.kind === 'text' ? lastSeg : null;
+                    const trailingAnswer = !turnRunning && lastSeg && lastSeg.kind === 'text' ? lastSeg : null;
                     const workSegs: WorkSeg[] = (trailingAnswer ? rawSegs.slice(0, -1) : rawSegs).map((s) =>
                       s.kind === 'text' ? { kind: 'commentary', id: s.id, text: s.text } : s
                     );
@@ -1913,7 +1935,7 @@ export default function App() {
                         {workSegs.length > 0 && (
                           <WorkBlock
                             workSegs={workSegs}
-                            running={turnRunning && !trailingAnswer}
+                            running={turnRunning}
                             startedAt={turn.startedAt}
                             finishedAt={turn.finishedAt}
                             dict={dict}
@@ -1934,7 +1956,7 @@ export default function App() {
                           <div className="pt-subws-live">
                             <span className="pt-text-shimmer">正在启动…</span>
                           </div>
-                        ) : !turnRunning && turn.output ? (
+                        ) : !turnRunning && blocks.length === 0 && turn.output ? (
                           <div className="pt-subws-md">
                             <ReactMarkdown remarkPlugins={[remarkGfm]} urlTransform={PASSTHROUGH_URL} components={MD_COMPONENTS}>{turn.output}</ReactMarkdown>
                           </div>
@@ -1993,6 +2015,36 @@ export default function App() {
                             >
                               {Ico.trash}
                             </button>
+                            {(() => {
+                              const ts = turn.finishedAt || turn.startedAt;
+                              if (!ts) return null;
+                              const d = new Date(ts);
+                              if (Number.isNaN(d.getTime())) return null;
+                              const now = new Date();
+                              const pad = (n: number) => String(n).padStart(2, '0');
+                              const hhmm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+                              const sameDay =
+                                d.getFullYear() === now.getFullYear() &&
+                                d.getMonth() === now.getMonth() &&
+                                d.getDate() === now.getDate();
+                              const label = sameDay ? hhmm : `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${hhmm}`;
+                              const full = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hhmm}:${pad(d.getSeconds())}`;
+                              return (
+                                <span
+                                  title={full}
+                                  style={{
+                                    marginLeft: 6,
+                                    fontSize: 12,
+                                    lineHeight: 1,
+                                    color: 'var(--text-tertiary)',
+                                    fontVariantNumeric: 'tabular-nums',
+                                    userSelect: 'none'
+                                  }}
+                                >
+                                  {label}
+                                </span>
+                              );
+                            })()}
                           </div>
                         )}
                       </div>

@@ -1,21 +1,8 @@
 diff --git a/lib/codex-bridge.mjs b/lib/codex-bridge.mjs
-index b227260..126cbdd 100644
+index 6485d63..97de88d 100644
 --- a/lib/codex-bridge.mjs
 +++ b/lib/codex-bridge.mjs
-@@ -1593,6 +1593,12 @@ export function inferContextWindowLimit(model = '') {
-   return 200_000;
- }
- 
-+const CODEX_NON_TOOL_ITEMS = new Set(['reasoning', 'agent_message', 'user_message', 'error']);
-+
-+function isCodexToolItem(type) {
-+  return Boolean(type) && !CODEX_NON_TOOL_ITEMS.has(type);
-+}
-+
- function normalizeCodexTokenUsage(raw) {
-   if (!raw || typeof raw !== 'object') return null;
-   const inputTokens = Math.max(0, Math.round(Number(raw.input_tokens ?? raw.inputTokens ?? 0) || 0));
-@@ -2013,7 +2019,7 @@ export async function runCodexExec({
+@@ -2019,7 +2019,7 @@ export async function runCodexExec({
    images = [],
    ephemeral = false,
    sessionId = '',
@@ -24,43 +11,8 @@ index b227260..126cbdd 100644
    idleTimeoutMs = 900_000,
    signal,
    onStepUpdate,
-@@ -2148,6 +2154,7 @@ export async function runCodexExec({
-     let turnFailedError = '';
-     const nonFatalWarnings = [];
-     let eventContextWindow = null;
-+    let sawToolItem = false;
-     let fallbackLastInputTokens = 0;
-     let fallbackLastCachedTokens = 0;
-     let completedUsage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, totalTokens: 0 };
-@@ -2553,6 +2560,7 @@ export async function runCodexExec({
- 
-       if (evType === 'item.started') {
-         const itemType = ev.item?.type || '';
-+        if (isCodexToolItem(itemType)) sawToolItem = true;
-         const toolKey = localToolKey(ev.item);
-         if (toolKey || itemType === 'reasoning' || itemType === 'agent_message') {
-           lastWorkAt = monotonicNow();
-@@ -2568,6 +2576,7 @@ export async function runCodexExec({
-       if (evType === 'item.completed') {
-         const item = ev.item && typeof ev.item === 'object' ? ev.item : ev;
-         const itemType = typeof item.type === 'string' ? item.type : '';
-+        if (isCodexToolItem(itemType)) sawToolItem = true;
-         const toolKey = localToolKey(item);
-         if (toolKey || itemType === 'reasoning' || itemType === 'agent_message') {
-           lastWorkAt = monotonicNow();
-@@ -2835,7 +2844,9 @@ export async function runCodexExec({
-           outputTokens: nextOutput,
-           totalTokens: completedUsage.totalTokens + rawTotal
-         };
--        if (inputTokens > 0) {
-+        // This usage adds up every model request (and earlier turns after a resume), so it only
-+        // equals the context size when a fresh turn made a single request (#871).
-+        if (inputTokens > 0 && !cleanSessionId && !sawToolItem && steps.length <= 1) {
-           fallbackLastInputTokens = inputTokens;
-           fallbackLastCachedTokens = cachedInputTokens;
-         }
 diff --git a/lib/companion-adapter-bridge.mjs b/lib/companion-adapter-bridge.mjs
-index 6d30c1a..674e8a9 100644
+index 846e864..ffc825c 100644
 --- a/lib/companion-adapter-bridge.mjs
 +++ b/lib/companion-adapter-bridge.mjs
 @@ -11,7 +11,7 @@ import { manageWorkerTermination } from './worker-process.mjs';
@@ -246,7 +198,7 @@ index 1e9232d..2202ba3 100644
        permissions: Array.isArray(adapter.capabilities?.permissions) ? [...adapter.capabilities.permissions] : ['read-only']
      }
 diff --git a/lib/external-agent.mjs b/lib/external-agent.mjs
-index c1742df..5e9d996 100644
+index e8cb667..5e9d996 100644
 --- a/lib/external-agent.mjs
 +++ b/lib/external-agent.mjs
 @@ -1,6 +1,7 @@
@@ -309,19 +261,7 @@ index c1742df..5e9d996 100644
    const healthMap = new Map();
  
    function getHealthEntry(key) {
-@@ -4947,8 +4954,9 @@ export function createExternalAgentService({
-               }).speedTps
-             }
-           : computeTelemetrySnapshot({
--              lastInputTokens: hasLastInput ? res.lastInputTokens : (res.usage?.inputTokens || 0),
--              lastCachedTokens: hasLastInput ? (Number(res.lastCachedTokens) || 0) : (res.usage?.cachedInputTokens || 0),
-+              // res.usage covers the whole turn, not the last request, so it cannot stand in here (#871).
-+              lastInputTokens: hasLastInput ? res.lastInputTokens : 0,
-+              lastCachedTokens: hasLastInput ? (Number(res.lastCachedTokens) || 0) : 0,
-               explicitContextWindow: explicitCtx,
-               model: displayModel,
-               outputTokens: res.usage?.outputTokens || 0,
-@@ -5456,9 +5464,13 @@ export function createExternalAgentService({
+@@ -5457,9 +5464,13 @@ export function createExternalAgentService({
        ...(ephemeral ? { ephemeral: true, resumable: false } : (!adapter.capabilities?.resume ? { resumable: false } : {})),
        maxSteps: 0,
        startedAt: resumeSession?.startedAt || turnStartedAt,
@@ -335,7 +275,7 @@ index c1742df..5e9d996 100644
      function persist(status, phase, snapshot = {}, error = '') {
        const ts = now();
        const finishedAt = status === 'running' ? null : ts;
-@@ -5533,12 +5545,39 @@ export function createExternalAgentService({
+@@ -5534,12 +5545,39 @@ export function createExternalAgentService({
          resumeCommand: ephemeral ? '' : (snapshot.resumeCommand || record.resumeCommand || ''),
          turns: ephemeral ? [] : record.turns
        });
@@ -376,7 +316,7 @@ index c1742df..5e9d996 100644
      try {
        const result = await runCompanionAdapterExecFn({
          adapter,
-@@ -5555,8 +5594,34 @@ export function createExternalAgentService({
+@@ -5556,8 +5594,34 @@ export function createExternalAgentService({
          env,
          now,
          signal,
@@ -411,7 +351,7 @@ index c1742df..5e9d996 100644
        persist('completed', 'completed', result);
        return {
          ...record,
-@@ -5565,6 +5630,8 @@ export function createExternalAgentService({
+@@ -5566,6 +5630,8 @@ export function createExternalAgentService({
          durationMs: turnDurationMs
        };
      } catch (err) {
@@ -420,7 +360,7 @@ index c1742df..5e9d996 100644
        const status = isAbortError(err) ? 'aborted' : (isTimeoutError(err) ? 'timeout' : 'failed');
        persist(status, status === 'aborted' ? status : 'failed', {}, err.message);
        throw err;
-@@ -6515,6 +6582,16 @@ export function createExternalAgentService({
+@@ -6516,6 +6582,16 @@ export function createExternalAgentService({
      if (!isValidSessionId(cleanId)) {
        return { ok: false, code: 'invalid-session-id', error: 'Invalid sessionId format' };
      }
@@ -437,7 +377,7 @@ index c1742df..5e9d996 100644
      let raw = readSessionRecord(dataDir, cleanId);
      if (!raw) {
        return { ok: false, code: 'session-not-found', error: `Worker session not found: ${cleanId}` };
-@@ -6536,6 +6613,25 @@ export function createExternalAgentService({
+@@ -6537,6 +6613,25 @@ export function createExternalAgentService({
      };
    }
  
@@ -463,7 +403,7 @@ index c1742df..5e9d996 100644
    function clearRecentWorkers({ conversationId = '', unattributedOnly = false } = {}) {
      const snap = readReconciledLiveStatusSnapshot({ includeAllRecent: true });
      const onlyUnattributed = Boolean(unattributedOnly);
-@@ -6557,11 +6653,15 @@ export function createExternalAgentService({
+@@ -6558,11 +6653,15 @@ export function createExternalAgentService({
            if (!name.endsWith('.json')) continue;
            const sid = name.slice(0, -5);
            if (activeIds.has(sid)) continue;
@@ -480,7 +420,7 @@ index c1742df..5e9d996 100644
            } catch {}
          }
        } catch {}
-@@ -6578,7 +6678,7 @@ export function createExternalAgentService({
+@@ -6579,7 +6678,7 @@ export function createExternalAgentService({
      };
    }
  
@@ -489,7 +429,7 @@ index c1742df..5e9d996 100644
      const cleanId = typeof sessionId === 'string' ? sessionId.trim() : '';
      if (!isValidSessionId(cleanId)) {
        return { ok: false, code: 'invalid-session-id', error: 'Invalid sessionId format' };
-@@ -6600,13 +6700,22 @@ export function createExternalAgentService({
+@@ -6601,13 +6700,22 @@ export function createExternalAgentService({
  
      let removedFile = false;
      const fp = sessionFilePath(dataDir, cleanId);
@@ -512,7 +452,7 @@ index c1742df..5e9d996 100644
  
      return {
        ok: true,
-@@ -6617,6 +6726,50 @@ export function createExternalAgentService({
+@@ -6618,6 +6726,50 @@ export function createExternalAgentService({
      };
    }
  
@@ -563,7 +503,7 @@ index c1742df..5e9d996 100644
    function abortWorker({ sessionId } = {}) {
      const cleanId = typeof sessionId === 'string' ? sessionId.trim() : '';
      if (!isValidSessionId(cleanId)) {
-@@ -6710,6 +6863,7 @@ export function createExternalAgentService({
+@@ -6711,6 +6863,7 @@ export function createExternalAgentService({
      getSessionDetail,
      clearRecentWorkers,
      deleteSession,
@@ -724,7 +664,7 @@ index 7a41fe4..3197ea2 100644
        if (!sends.length) return Promise.resolve();
        let cleanupTimer;
 diff --git a/lib/native-panels.js b/lib/native-panels.js
-index f5a9c9c..a7280ee 100644
+index 152b485..a7280ee 100644
 --- a/lib/native-panels.js
 +++ b/lib/native-panels.js
 @@ -268,6 +268,8 @@
@@ -838,17 +778,7 @@ index f5a9c9c..a7280ee 100644
        .pt-subws-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:64px 20px;text-align:center;color:var(--muted-foreground)}
        .pt-subws-composer-wrap,.pt-subws-composer-inner{max-width:680px;width:100%;margin:0 auto 12px;padding:0 20px;flex:none;box-sizing:border-box}
        .pt-subws-page[data-mode=docked] .pt-subws-composer-wrap,.pt-subws-page[data-mode=docked] .pt-subws-composer-inner{max-width:680px;padding:0 14px;margin-bottom:10px}
-@@ -2553,6 +2591,9 @@
-       if(!cw)return null;
-       const usedTokens=Number(cw.usedTokens);
-       const maxTokens=Number(cw.maxTokens);
-+      if(cw.usageSource==='unavailable'&&!(usedTokens>0)&&subagentTokenTotal(item?.usage)>0){
-+        return {unknown:true,usedTokens:0,maxTokens:Number.isFinite(maxTokens)&&maxTokens>0?maxTokens:0,usedPercent:null,cachedTokens:0,newInputTokens:0,cacheHitPercent:null};
-+      }
-       let usedPercent=cw.usedPercent!=null&&Number.isFinite(Number(cw.usedPercent))?Number(cw.usedPercent):NaN;
-       if(!Number.isFinite(usedPercent)&&Number.isFinite(usedTokens)&&Number.isFinite(maxTokens)&&maxTokens>0){
-         usedPercent=(usedTokens/maxTokens)*100;
-@@ -2901,6 +2942,15 @@
+@@ -2904,6 +2942,15 @@
        if(k==='web_search'||k==='search_web'||k==='fetch_url')return 'web';
        return 'explore';
      };
@@ -864,7 +794,7 @@ index f5a9c9c..a7280ee 100644
      const formatNativeElapsed=ms=>{
        const total=Math.max(0,Math.floor((Number(ms)||0)/1000));
        const hVal=Math.floor(total/3600);
-@@ -2909,11 +2959,9 @@
+@@ -2912,11 +2959,9 @@
        return hVal>0?`${hVal}h ${mVal}m ${sVal}s`:mVal>0?`${mVal}m ${sVal}s`:`${sVal}s`;
      };
      const renderNativeShimmerText=(label,shimmer)=>h('span',{
@@ -878,7 +808,7 @@ index f5a9c9c..a7280ee 100644
      const formatSubagentToolGroupLabel=(calls,isRunning)=>{
        const list=Array.isArray(calls)?calls:[];
        if(!list.length)return isRunning?text('正在探索','Exploring'):text('探索记录','Explored');
-@@ -2984,6 +3032,12 @@
+@@ -2987,6 +3032,12 @@
        };
        for(let si=0;si<steps.length;si++){
          const step=steps[si];
@@ -891,7 +821,7 @@ index f5a9c9c..a7280ee 100644
          const thinkText=String(step?.thinking||'').trim();
          const calls=Array.isArray(step?.toolCalls)?step.toolCalls:[];
          const stepText=String(step?.text||'').trim();
-@@ -3156,6 +3210,7 @@
+@@ -3159,6 +3210,7 @@
        const [permPopoverOpen,setPermPopoverOpen]=R.useState(false);
        const [permissionOverrides,setPermissionOverrides]=R.useState(()=>new Map());
        const [sidebarOpen,setSidebarOpen]=R.useState(true);
@@ -899,7 +829,7 @@ index f5a9c9c..a7280ee 100644
        const [nowMs,setNowMs]=R.useState(()=>Date.now());
        const pageRef=R.useRef?R.useRef(null):R.useState(()=>({current:null}))[0];
        const feedRef=R.useRef?R.useRef(null):R.useState(()=>({current:null}))[0];
-@@ -3205,7 +3260,8 @@
+@@ -3208,7 +3260,8 @@
        const desiredPermIndex=Math.max(0,permOptions.findIndex(opt=>opt.value===desiredPermission));
        const activePermMeta=permOptions[Math.min(desiredPermIndex,allowedPermIndex)];
        const isSelectedRunning=activeIdSet.has(selectedId)&&isActiveRunningWorker(session);
@@ -909,7 +839,7 @@ index f5a9c9c..a7280ee 100644
        const firstSessionId=String(allItems[0]?.sessionId||'');
        const renderDetailLoading=()=>h('div',{className:'pt-subws-live',role:'status','data-testid':'agy-subws-loading'},subLabel('正在加载对话记录…','Loading conversation…'));
  
-@@ -3263,7 +3319,12 @@
+@@ -3266,7 +3319,12 @@
                }else if(res?.code==='session-not-found'){
                  externalDetailCache.delete(reqId);
                }else return;
@@ -923,7 +853,7 @@ index f5a9c9c..a7280ee 100644
              }catch{}
            })().finally(()=>pending.details.delete(reqId));
            pending.details.set(reqId,req);
-@@ -3319,13 +3380,35 @@
+@@ -3322,13 +3380,35 @@
        },[selectedId,scopedConvId]);
  
        R.useEffect(()=>{
@@ -962,7 +892,7 @@ index f5a9c9c..a7280ee 100644
  
        R.useEffect(()=>{
          if(!isSelectedRunning)return;
-@@ -3438,7 +3521,7 @@
+@@ -3441,7 +3521,7 @@
              clearSelectionQuote();
              return;
            }
@@ -971,7 +901,7 @@ index f5a9c9c..a7280ee 100644
            const active=document?.activeElement;
            if(active){
              if(active.closest?.('[role="dialog"],[role="listbox"],[role="menu"],[data-testid="agy-ext-subagent-ctx-popover"],[data-testid="agy-ext-subagent-speed-popover"],[data-testid="agy-subws-perm-popover"],[data-testid="agy-external-permission-popover"],[data-testid="agy-quick-popover"]'))return;
-@@ -3452,7 +3535,7 @@
+@@ -3455,7 +3535,7 @@
          };
          window.addEventListener('keydown',onKeyDown);
          return()=>{window.removeEventListener?.('keydown',onKeyDown);};
@@ -980,7 +910,7 @@ index f5a9c9c..a7280ee 100644
  
        const attachQuote=rawText=>{
          const cleaned=normalizeSubagentQuoteText(rawText);
-@@ -3472,6 +3555,39 @@
+@@ -3475,6 +3555,39 @@
          setQuotes(prev=>prev.filter(q=>q.id!==id));
        };
  
@@ -1020,7 +950,7 @@ index f5a9c9c..a7280ee 100644
        const selectSession=sid=>{
          const next=String(sid||'').trim();
          if(!next)return;
-@@ -3480,11 +3596,40 @@
+@@ -3483,11 +3596,40 @@
          if(isDocked)env.selectAuxSubagent?.(next);
        };
  
@@ -1062,26 +992,7 @@ index f5a9c9c..a7280ee 100644
          setSending(true);
          setSendError('');
          setDraft('');
-@@ -3582,7 +3727,8 @@
-         const usedHeadline=usedPctNum==null
-           ?(usedTok>0?n(usedTok):'-')
-           :text(`已使用 ${formatSubagentPct(usedPctNum)}`,`${formatSubagentPct(usedPctNum)} used`);
--        const capacityRight=maxTok>0?`${n(usedTok)} / ${n(maxTok)}`:(usedTok>0?n(usedTok):'');
-+        const unknownUsage=Boolean(sessionCw?.unknown);
-+        const capacityRight=maxTok>0?`${unknownUsage?'-':n(usedTok)} / ${n(maxTok)}`:(usedTok>0?n(usedTok):'');
-         const usedColor=usedPctNum!=null&&usedPctNum>=95?'var(--error)':usedPctNum!=null&&usedPctNum>=80?'var(--warning)':'#2563eb';
-         const cachedTok=Math.max(0,Number(sessionCw?.cachedTokens)||0);
-         const newTok=Math.max(0,Number(sessionCw?.newInputTokens)||0);
-@@ -3591,7 +3737,7 @@
-         const newShare=stepInTotal>0?Math.max(0,100-cachedShare):0;
-         const stepCachePct=stepInTotal>0?`${cachedShare.toFixed(1)}%`:null;
-         const stepNewPct=stepInTotal>0?`${newShare.toFixed(1)}%`:null;
--        const rows=[
-+        const rows=unknownUsage?[]:[
-           {key:'used',label:text('消息','Messages'),tokens:usedTok,percent:usedPctNum,color:usedColor,isFree:false},
-           ...(maxTok>0?[{key:'free',label:text('剩余空间','Free space'),tokens:freeTok,percent:freePctNum,color:'var(--secondary)',isFree:true}]:[])
-         ];
-@@ -3733,38 +3879,49 @@
+@@ -3737,38 +3879,49 @@
          const isFailed=!isRunning&&tc?.ok===false;
          const dataOk=isRunning?undefined:isFailed?'false':'true';
          const name=String(tc?.name||'tool');
@@ -1148,7 +1059,7 @@ index f5a9c9c..a7280ee 100644
          if(NativeK0){
            return h('div',{key:`tc-${toolKey}`,className:'pt-subws-tool','data-ok':dataOk,'data-testid':`agy-subws-tool-${toolKey}`},
              h(NativeK0,{
-@@ -3786,39 +3943,8 @@
+@@ -3790,39 +3943,8 @@
  
        const renderThinkingNode=seg=>{
          const thinkKey=seg.key;
@@ -1190,7 +1101,7 @@ index f5a9c9c..a7280ee 100644
        };
  
        const renderToolGroup=(seg,ti,turnStartedAt)=>{
-@@ -3834,13 +3960,9 @@
+@@ -3838,13 +3960,9 @@
              :renderToolCall(item.tc,ti,item.stepIndex,item.callIndex)));
          const buildTriggerContent=expanded=>h(R.Fragment,null,
            renderNativeShimmerText(groupLabel,Boolean(seg.isActive)&&!expanded),
@@ -1205,7 +1116,7 @@ index f5a9c9c..a7280ee 100644
              h(NativeK0,{
                defaultExpanded:Boolean(seg.isActive),
                isActive:Boolean(seg.isActive),
-@@ -3879,6 +4001,53 @@
+@@ -3883,6 +4001,53 @@
          const isTurnTerminal=['completed','failed','timeout','aborted','stale'].includes(turn?.status);
          const isTurnRunning=isLastTurn&&!isTurnTerminal&&isSelectedRunning;
          const segments=buildSubagentTurnSegments(steps,ti,isTurnRunning,showFinal);
@@ -1259,7 +1170,7 @@ index f5a9c9c..a7280ee 100644
          return h('div',{key:turn?.id||`turn-${ti}`,className:'pt-subws-turn','data-testid':`agy-subws-turn-${ti}`},
            rawPrompt&&h('div',{className:'pt-ext-user-bubble-row'},
              h('div',{className:'pt-ext-user-bubble-frame','data-testid':`agy-subws-prompt-frame-${ti}`},
-@@ -3892,11 +4061,8 @@
+@@ -3896,11 +4061,8 @@
                        onClick:()=>setExpandedPrompts(prev=>({...prev,[promptKey]:!prev[promptKey]}))
                      },promptOpen?text('收起','Collapse'):text('展开','Expand')))
                  :h('div',{className:'pt-ext-user-bubble-inner','data-testid':`agy-subws-prompt-${ti}`},rawPrompt))),
@@ -1273,7 +1184,7 @@ index f5a9c9c..a7280ee 100644
            showFinal&&h(NativeSubagentMarkdown,{markdown:finalText,className:'pt-subws-md',testId:`agy-subws-final-${ti}`}),
            turn?.error&&h('div',{className:'pt-proxy-feedback','data-tone':'error',role:'alert','data-testid':`agy-subws-turn-error-${ti}`},String(turn.error)),
            renderChangedFilesCard(turn?.touchedFiles,String(ti)));
-@@ -4054,6 +4220,21 @@
+@@ -4058,6 +4220,21 @@
            h('div',{className:'pt-subws-head-left','data-testid':'agy-ext-subagent-title'},
              h('h1',{className:'pt-subws-title','data-testid':'agy-subws-title','data-pt-tip':roleTitle,'data-pt-tip-place':'bottom'},roleTitle)),
            h('div',{className:'pt-subws-head-right'},
@@ -1295,7 +1206,7 @@ index f5a9c9c..a7280ee 100644
              h(Uy,{
                variant:'ghost',
                size:'sm',
-@@ -4130,8 +4311,8 @@
+@@ -4134,8 +4311,8 @@
                        sessionFiles.length>0&&renderChangedFilesCard(sessionFiles,'session'),
                        isLoadingDetail
                          ?renderDetailLoading()
@@ -1306,7 +1217,7 @@ index f5a9c9c..a7280ee 100644
              h('div',{className:'pt-subws-composer-wrap pt-subws-composer-inner'},
                h('div',{className:'pt-subws-composer'},
                  clearState.error&&h('div',{className:'pt-proxy-feedback','data-tone':'error',role:'alert','data-testid':'agy-subws-clear-error'},clearState.error),
-@@ -4152,9 +4333,13 @@
+@@ -4156,9 +4333,13 @@
                    className:'pt-subws-input',
                    rows:1,
                    value:draft,
@@ -1323,7 +1234,7 @@ index f5a9c9c..a7280ee 100644
                    'data-testid':'agy-ext-subagent-input',
                    onChange:e=>{
                      setDraft(e?.target?.value??'');
-@@ -4194,17 +4379,29 @@
+@@ -4198,17 +4379,29 @@
                        onClick:()=>{void handleCopyResume();}
                      },icon(copiedResume?'check':'terminal',15,{'aria-hidden':true})),
                      isSelectedRunning
@@ -1364,7 +1275,7 @@ index f5a9c9c..a7280ee 100644
                        :h(Uy,{
                            variant:'primary',
                            size:'icon',
-@@ -4277,7 +4474,47 @@
+@@ -4281,7 +4474,47 @@
                  active:String(item?.sessionId||'')===selectedId,
                  testIdPrefix:'agy-subws-side-row',
                  onClick:selectSession
@@ -1413,7 +1324,7 @@ index f5a9c9c..a7280ee 100644
      }
      function AuxSubagentTab({sessionId=''}){
        useData();
-@@ -10029,6 +10266,41 @@
+@@ -10033,6 +10266,41 @@
        };
  
        const trustedAdapters=Array.isArray(options?.trustedCompanionAdapters)?options.trustedCompanionAdapters:[];
@@ -1455,7 +1366,7 @@ index f5a9c9c..a7280ee 100644
        const toggleAdapterTrust=(mod,checked)=>{
          const next=checked
            ?[...new Set([...trustedAdapters,mod.id])]
-@@ -10068,6 +10340,23 @@
+@@ -10072,6 +10340,23 @@
              h('a',{href:mod.repoUrl,target:'_blank',rel:'noopener noreferrer','data-testid':`agy-mod-open-${mod.id}`,className:'pt-mod-link'},
                icon('open_in_new',13,{'aria-hidden':true}),
                h('span',null,text('打开仓库','Open repo'))))),
@@ -1480,7 +1391,7 @@ index f5a9c9c..a7280ee 100644
          h('div',{className:'pt-mod-pop-note'},text('第三方插件，安装前请先审阅仓库源码。','Third-party plugin. Review source before installing.')));
  
 diff --git a/lib/native-ui.js b/lib/native-ui.js
-index e6c2e54..70f1ecf 100644
+index 06af31a..97ac0c4 100644
 --- a/lib/native-ui.js
 +++ b/lib/native-ui.js
 @@ -1745,6 +1745,8 @@
@@ -1688,168 +1599,3 @@ index e4b79c3..bc070a0 100644
  
  - **Fast tasks (< `waitMs`)**: complete inline in a single call and return `{ ok: true, status: "completed", text, touchedFiles, ... }`.
  - **Native reactive wakeup (`wakeArmed: true`, `wakeMode: "push"`)**:
-diff --git a/tests/accounts.test.mjs b/tests/accounts.test.mjs
-index d368afc..dacfcfd 100644
---- a/tests/accounts.test.mjs
-+++ b/tests/accounts.test.mjs
-@@ -4545,6 +4545,45 @@ test('v2.18.0 UI: 4-protocol Providers, minimal 3-control Subagents Settings, na
-   assert.match(panelsSrc, /\.pt-provider-modal\{max-width:520px/);
- });
- 
-+test('Issue #871: a subagent without a measured context size shows neither 0% nor 100%', () => {
-+  const worker = (sessionId, usage) => ({
-+    sessionId,
-+    role: 'Codex run',
-+    status: 'completed',
-+    backend: 'codex',
-+    model: 'gpt-6.3-astra',
-+    permission: 'read-only',
-+    contextWindow: { usedTokens: 0, maxTokens: 1_000_000, usedPercent: 0, cachedTokens: 0, newInputTokens: 0, cacheHitPercent: 0, usageSource: 'unavailable' },
-+    usage,
-+    turns: []
-+  });
-+  const finished = worker('sub_unknown_1', { inputTokens: 4_220_000, cachedInputTokens: 3_970_000, outputTokens: 0, totalTokens: 4_220_000 });
-+  const fresh = worker('sub_fresh_1', { inputTokens: 0, outputTokens: 0, totalTokens: 0 });
-+  const status = { ok: true, active: [], recent: [finished, fresh] };
-+  const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
-+    externalWorkers: () => status,
-+    externalWorkerDetail: id => status.recent.find(item => item.sessionId === id) || null,
-+    getExternalWorkerStatus: async () => status
-+  });
-+
-+  const overview = ui.renderOverviewExternalWorkers();
-+  assert.equal(ui.find(overview, 'agy-external-worker-row-ctx-sub_unknown_1'), null);
-+  assert.equal(ui.collectText(ui.find(overview, 'agy-external-worker-row-tok-sub_unknown_1')).trim(), '4.22M');
-+  assert.equal(ui.collectText(ui.find(overview, 'agy-external-worker-row-ctx-sub_fresh_1')).trim(), '0%');
-+
-+  let tree = ui.renderSubagentWorkspace({ initialSessionId: 'sub_unknown_1' });
-+  const trigger = ui.find(tree, 'agy-ext-subagent-ctx-trigger');
-+  assert.equal(ui.collectText(trigger).trim(), '4.22M');
-+  assert.equal(trigger.props.style.color, 'var(--muted-foreground)');
-+  trigger.props.onClick();
-+  tree = ui.renderSubagentWorkspace({ initialSessionId: 'sub_unknown_1' });
-+  const popover = ui.collectText(ui.find(tree, 'agy-ext-subagent-ctx-popover'));
-+  assert.ok(popover.includes('- / 1M'), popover);
-+  assert.ok(popover.includes('累计输入'));
-+  assert.equal(popover.includes('%'), false, popover);
-+  assert.equal(popover.includes('剩余空间'), false);
-+});
-+
- test('Powertools Subagents Context Ring, Context/Speed popovers, Codex terminal resume copy, and dynamic Codex catalog + per-model effort UI', async () => {
-   const changes = [];
-   const clipboardWrites = [];
-diff --git a/tests/codex-bridge.test.mjs b/tests/codex-bridge.test.mjs
-index c9e502f..b81f45c 100644
---- a/tests/codex-bridge.test.mjs
-+++ b/tests/codex-bridge.test.mjs
-@@ -1183,8 +1183,8 @@ test('runCodexExec streams JSONL events for new and resume runs, preserves exact
-     assert.equal(res1.resumeCommand, 'codex resume thr_abc12345');
-     assert.equal(res1.text, 'Initial turn complete.');
-     assert.equal(res1.contextWindow, 500000);
--    assert.equal(res1.lastInputTokens, 116500);
--    assert.equal(res1.lastCachedTokens, 58250);
-+    assert.equal(res1.lastInputTokens, 0);
-+    assert.equal(res1.lastCachedTokens, 0);
-     assert.equal(res1.usage.inputTokens, 116500);
-     assert.equal(res1.usage.cachedInputTokens, 58250);
-     assert.equal(res1.usage.outputTokens, 279);
-@@ -2041,6 +2041,66 @@ test('service_tier validation, model catalog discovery, and runCodexExec arg for
-   assert.equal(seenArgv.length, 3);
- });
- 
-+test('Issue #871: cumulative Codex turn usage is not reported as the context size', async t => {
-+  const tmp = makeTempDir('agy-codex-871-');
-+  t.after(() => tmp.clean());
-+  const run = (events, options = {}) => runCodexExec({
-+    binPath: '/usr/local/bin/codex',
-+    prompt: 'x',
-+    cwd: tmp.dir,
-+    home: tmp.dir,
-+    codexHome: join(tmp.dir, '.codex'),
-+    ephemeral: true,
-+    ...options,
-+    spawnFn: () => {
-+      const child = new EventEmitter();
-+      child.stdout = new PassThrough();
-+      child.stderr = new PassThrough();
-+      child.stdin = new PassThrough();
-+      child.exitCode = null;
-+      child.kill = () => {};
-+      child.stdin.end = (_d, _e, cb) => {
-+        if (typeof cb === 'function') cb(null);
-+        setImmediate(() => {
-+          child.stdout.end(events.map(event => JSON.stringify(event)).join('\n') + '\n');
-+          child.exitCode = 0;
-+          child.emit('close', 0);
-+        });
-+      };
-+      return child;
-+    }
-+  });
-+  const message = { type: 'item.completed', item: { type: 'agent_message', text: 'done' } };
-+  const completed = (input, cached) => ({ type: 'turn.completed', usage: { input_tokens: input, cached_input_tokens: cached, output_tokens: 10 } });
-+  const command = { type: 'item.completed', item: { id: 'c1', type: 'command_execution', command: 'ls', exit_code: 0 } };
-+
-+  const multi = await run([command, message, completed(4_224_882, 3_970_000)]);
-+  assert.equal(multi.usage.inputTokens, 4_224_882);
-+  assert.equal(multi.lastInputTokens, 0);
-+  assert.equal(multi.lastCachedTokens, 0);
-+  assert.equal(multi.codexContextWindow, null);
-+
-+  // A tool that never completed, or an edit without listed files, still means several requests.
-+  assert.equal((await run([{ type: 'item.started', item: { id: 'c1', type: 'command_execution' } }, message, completed(900, 0)])).lastInputTokens, 0);
-+  assert.equal((await run([{ type: 'item.completed', item: { type: 'file_change', changes: [] } }, message, completed(900, 0)])).lastInputTokens, 0);
-+
-+  const single = await run([{ type: 'item.completed', item: { type: 'reasoning', text: 'hm' } }, message, completed(12_000, 2_000)]);
-+  assert.equal(single.lastInputTokens, 12_000);
-+  assert.equal(single.lastCachedTokens, 2_000);
-+
-+  // After a resume the reported usage also contains the earlier turns.
-+  assert.equal((await run([message, completed(50_000, 0)], { ephemeral: false, sessionId: 'thr_resume_871' })).lastInputTokens, 0);
-+
-+  const measured = await run([
-+    command,
-+    { type: 'token_count', info: { last_token_usage: { input_tokens: 180_000 }, total_token_usage: { input_tokens: 4_224_882 }, model_context_window: 1_000_000 } },
-+    message,
-+    completed(4_224_882, 0)
-+  ]);
-+  assert.equal(measured.codexContextWindow.usedTokens, 180_000);
-+  assert.equal(measured.codexContextWindow.usedPercent, 18);
-+});
-+
- test('Issue #307: runCodexExec forwards --image and --ephemeral, disables rollout/resumeCommand when ephemeral, and rejects invalid inputs', async t => {
-   const tmp = makeTempDir('agy-codex-307-');
-   t.after(() => tmp.clean());
-diff --git a/tests/external-agent.test.mjs b/tests/external-agent.test.mjs
-index ce694b4..aac619e 100644
---- a/tests/external-agent.test.mjs
-+++ b/tests/external-agent.test.mjs
-@@ -1566,14 +1566,14 @@ test('Codex worker and ask use live rollout contextWindow (overriding 500k defau
-         defaultContextWindow: 500000,
-         models: []
-       }),
--      runCodexExecFn: async () => ({
-+      runCodexExecFn: async ({ prompt }) => ({
-         ok: true,
-         threadId: 'thr_norollout_1',
-         resumeCommand: 'codex resume thr_norollout_1',
-         text: 'Done',
-         steps: [],
-         usage: { inputTokens: 300000, cachedInputTokens: 200000, outputTokens: 100, totalTokens: 300100 },
--        lastInputTokens: 50000,
-+        lastInputTokens: prompt === 'Several steps' ? 0 : 50000,
-         lastCachedTokens: 0,
-         contextWindow: null,
-         codexContextWindow: null,
-@@ -1601,6 +1601,11 @@ test('Codex worker and ask use live rollout contextWindow (overriding 500k defau
-       limitKind: 'total',
-       usageSource: 'measured'
-     });
-+
-+    const askSeveralSteps = await noRolloutService.ask({ target: 'codex::cpa/GPT-6.2-Astra', prompt: 'Several steps' });
-+    assert.equal(askSeveralSteps.usage.inputTokens, 300000);
-+    assert.equal(askSeveralSteps.contextWindow.usedTokens, 0);
-+    assert.equal(askSeveralSteps.contextWindow.usageSource, 'unavailable');
-   } finally {
-     tmp.clean();
-   }

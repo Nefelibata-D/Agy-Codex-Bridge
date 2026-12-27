@@ -6,6 +6,18 @@
   const SIDEBAR_ID = 'agy-embed-sidebar';
   const BAR_ID = 'agy-embed-bar';
 
+  // Preserve any currently mounted Gemini tab panel across hot-reloads (/reload-ui)
+  let prevOverlayPanel = document.getElementById(OVERLAY_ID)?.parentElement || null;
+  if (!prevOverlayPanel) {
+    const patchedTab = document.querySelector('svg[data-agy-patched="1"]')?.closest('[role="tab"], button');
+    const ctrlId = patchedTab?.getAttribute('aria-controls');
+    const tabId = patchedTab?.getAttribute('data-tab-id');
+    prevOverlayPanel =
+      (ctrlId && document.getElementById(ctrlId)) ||
+      (tabId && document.querySelector(`[id^="app-shell-tab-panel-"][data-tab-id="${CSS.escape(tabId)}"]`)) ||
+      null;
+  }
+
   // Clean up any older injected elements (including old toolbar button & 3rd-column pane)
   document
     .querySelectorAll(
@@ -24,7 +36,7 @@
 
   let latestSnapshot = null;
   let tasks = [];
-  let activeConv = { id: null, title: '' };
+  let activeConv = { id: null, title: '', cwd: '', project: '' };
   let convProbeTimer = null;
   let activeTabPanel = null;
   let unmountReact = null;
@@ -131,11 +143,13 @@
       display: none;
       position: relative;
       align-items: center;
-      width: fit-content;
-      margin: 0 0 6px 2px;
+      width: 100%;
+      margin: 0 0 8px 0;
+      padding: 0 2px;
+      box-sizing: border-box;
       z-index: 40;
     }
-    #${BAR_ID}.visible { display: inline-flex; }
+    #${BAR_ID}.visible { display: flex; }
     #${BAR_ID} .agy-pill-btn {
       display: inline-flex;
       align-items: center;
@@ -153,6 +167,76 @@
     }
     #${BAR_ID} .agy-pill-btn:hover {
       background: var(--color-background-secondary-ghost-hover, var(--wb-interactive-secondary-hover, rgba(255,255,255,0.08)));
+    }
+    #${BAR_ID} .agy-pill-btn.has-perm {
+      border-color: rgba(245, 183, 49, 0.45);
+      background: rgba(245, 183, 49, 0.12);
+    }
+    #${BAR_ID} .agy-pill-btn.has-perm:hover {
+      background: rgba(245, 183, 49, 0.18);
+    }
+    #${BAR_ID} .agy-pill-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 17px;
+      height: 17px;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: #e5484d;
+      color: #fff;
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1;
+      font-variant-numeric: tabular-nums;
+    }
+    #${BAR_ID} .agy-pill-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex: none;
+    }
+    #${BAR_ID} .agy-pill-act-btn {
+      height: 24px;
+      padding: 0 8px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--color-text, var(--wb-text-primary, #fff));
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    #${BAR_ID} .agy-pill-act-btn:hover {
+      background: rgba(255, 255, 255, 0.14);
+    }
+    #${BAR_ID} .agy-pill-act-btn.allow {
+      border-color: rgba(245, 183, 49, 0.5);
+      background: rgba(245, 183, 49, 0.18);
+      color: #fcd34d;
+    }
+    #${BAR_ID} .agy-pill-act-btn.allow:hover {
+      background: rgba(245, 183, 49, 0.28);
+    }
+    .agy-corner-badge {
+      position: absolute;
+      top: -3px;
+      right: -3px;
+      min-width: 15px;
+      height: 15px;
+      padding: 0 4px;
+      border-radius: 999px;
+      background: #e5484d;
+      color: #fff;
+      font-size: 10px;
+      font-weight: 700;
+      line-height: 15px;
+      text-align: center;
+      box-sizing: border-box;
+      pointer-events: none;
+      z-index: 90;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+      font-variant-numeric: tabular-nums;
     }
     #${BAR_ID} .agy-pill-spin {
       animation: agy-spin 1s linear infinite;
@@ -337,6 +421,7 @@
         <path d="M8 2.5A5.5 5.5 0 0 1 13.5 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
       </svg>
       <span id="agy-em-bar-text"></span>
+      <span class="agy-pill-badge" id="agy-pill-badge" style="display:none;">0</span>
       <svg class="agy-pill-chev" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
         <path d="M4.5 6.5L8 10l3.5-3.5"/>
       </svg>
@@ -533,15 +618,68 @@
     }
   }
 
-  function injectLauncherCard() {
-    const termBtn = [...document.querySelectorAll('button')].find(
-      (b) => /^(终端|Terminal)$/i.test((b.textContent || '').trim()) && isVisible(b) && b.getBoundingClientRect().width > 50
+  const LAUNCHER_CARD_LABELS_RE =
+    /^(文件|页面|侧边聊天|变更|终端|子智能体|幻灯片|Files?|Pages?|Side\s*chat|Changes|Terminal|Subagents?|Slides?)$/i;
+
+  function isCustomizeViewInPanel(panel) {
+    if (!panel) return false;
+    const leaves = [...panel.querySelectorAll('h1, h2, h3, div, span, button')].filter(
+      (el) => el.childElementCount === 0 && isVisible(el)
     );
-    const grid = termBtn?.parentElement;
+    const hasCustomizeTitle = leaves.some((el) => /^(自定义|Customize)$/i.test((el.textContent || '').trim()));
+    const hasDoneBtn = leaves.some(
+      (el) => el.tagName === 'BUTTON' && /^(完成|Done)$/i.test((el.textContent || '').trim())
+    );
+    return hasCustomizeTitle || hasDoneBtn;
+  }
+
+  function injectLauncherCard() {
+    // Never leave or inject our card inside Codex's "自定义 / Customize" editor view
+    const existing = document.getElementById(CARD_ID);
+    if (existing) {
+      const existingPanel = existing.closest('[id^="app-shell-tab-panel-"]') || existing.parentElement?.parentElement;
+      if (isCustomizeViewInPanel(existingPanel) || !isVisible(existing.parentElement)) {
+        existing.remove();
+      } else {
+        return;
+      }
+    }
+
+    // Locate the normal "打开 / Open" launcher section inside the right tab panel
+    const openHeading = [...document.querySelectorAll('h1, h2, h3, div, span')].find(
+      (el) =>
+        el.childElementCount === 0 &&
+        /^(打开|Open)$/i.test((el.textContent || '').trim()) &&
+        isVisible(el) &&
+        el.getBoundingClientRect().x > window.innerWidth * 0.35
+    );
+    const panel = openHeading?.closest('[id^="app-shell-tab-panel-"]') || findNativeRightTabPanel();
+    if (!panel || isCustomizeViewInPanel(panel)) return;
+
+    // Find any visible native launcher card inside the "打开 / Open" section (works even when "终端" is unchecked!)
+    let searchScope = openHeading?.parentElement || panel;
+    let templateBtn = null;
+    for (let depth = 0; searchScope && depth < 4 && !templateBtn; depth++, searchScope = searchScope.parentElement) {
+      const btns = [...searchScope.querySelectorAll('button')].filter((b) => {
+        if (b.id === CARD_ID || !isVisible(b)) return false;
+        const r = b.getBoundingClientRect();
+        if (r.width < 55 || r.height < 48 || r.height > 140) return false;
+        const svgs = b.querySelectorAll('svg');
+        if (svgs.length !== 1) return false; // Customize cards have 2 svgs (checkbox + drag handle)
+        const txt = (b.textContent || '').replace(/\s+/g, ' ').trim();
+        return txt.length > 0 && txt.length <= 24 && (LAUNCHER_CARD_LABELS_RE.test(txt) || Boolean(openHeading));
+      });
+      if (btns.length > 0) {
+        templateBtn = btns.find((b) => LAUNCHER_CARD_LABELS_RE.test((b.textContent || '').trim())) || btns[0];
+      }
+      if (searchScope === panel) break;
+    }
+
+    const grid = templateBtn?.parentElement;
     if (!grid || grid.querySelector(`#${CARD_ID}`)) return;
 
-    // Clone the exact native '终端' / 'Terminal' card so classes, hover, spacing, and typography are 100% native
-    const card = termBtn.cloneNode(true);
+    // Clone the exact native launcher card so classes, hover, spacing, and typography stay 100% native
+    const card = templateBtn.cloneNode(true);
     card.id = CARD_ID;
     const svg = card.querySelector('svg');
     if (svg) {
@@ -550,20 +688,22 @@
       svg.setAttribute('viewBox', '0 0 16 16');
       svg.innerHTML = `<path d="M8 1.6C8.55 5.1 10.9 7.45 14.4 8C10.9 8.55 8.55 10.9 8 14.4C7.45 10.9 5.1 8.55 1.6 8C5.1 7.45 7.45 5.1 8 1.6Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>`;
     }
-    // Replace label text node ('终端' / 'Terminal' -> 'Gemini')
     const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
     let node;
+    let replaced = false;
     while ((node = walker.nextNode())) {
-      if (node.textContent && /^(终端|Terminal)$/i.test(node.textContent.trim())) {
+      if (node.textContent && node.textContent.trim()) {
         node.textContent = 'Gemini';
+        replaced = true;
         break;
       }
     }
+    if (!replaced) card.appendChild(document.createTextNode('Gemini'));
     card.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      const panel = card.closest('[id^="app-shell-tab-panel-"]') || findNativeRightTabPanel();
-      mountIntoPanel(panel);
+      const targetPanel = card.closest('[id^="app-shell-tab-panel-"]') || findNativeRightTabPanel();
+      mountIntoPanel(targetPanel);
     });
     grid.appendChild(card);
   }
@@ -599,91 +739,522 @@
     injectLauncherCard();
     injectSummarySection();
 
-    // Running status bar above composer (left sidebar is left 100% untouched)
+    // Running status bar above composer stack (always placed above any native status/reconnect banners)
     const composer = [...document.querySelectorAll('[class*="ComposerLayoutRoot"]')].find(isVisible);
-    if (composer && composer.parentElement && !composer.parentElement.contains(bar)) {
-      composer.parentElement.insertBefore(bar, composer);
+    const parent = composer?.parentElement;
+    if (parent && (!parent.contains(bar) || (bar.classList.contains('visible') && parent.firstElementChild !== bar))) {
+      parent.insertBefore(bar, parent.firstChild);
     }
   }
 
   function detectActiveConversation() {
-    const main = [...document.querySelectorAll('main')]
-      .filter((m) => m.getBoundingClientRect().width > 200)
-      .sort((a, b) => b.getBoundingClientRect().x - a.getBoundingClientRect().x)[0];
+    // Anchor on the primary chat composer's <main> so we never grab a right-side Subagents <main> or outer shell
+    const composer = [...document.querySelectorAll('[class*="ComposerLayoutRoot"]')].find(isVisible);
+    const composerMain = composer?.closest('main') || null;
+    const allMains = [...document.querySelectorAll('main')].filter((m) => m.getBoundingClientRect().width > 200);
+    const main =
+      composerMain ||
+      allMains.sort((a, b) => a.getBoundingClientRect().x - b.getBoundingClientRect().x)[0] ||
+      null;
     let fallbackConvId = null;
     let realConvId = null;
+    let detectedCwd = '';
+    const isAbsPathLike = (v) =>
+      typeof v === 'string' && v.length >= 3 && v.length <= 260 && (/^[A-Za-z]:[\\/]/.test(v) || v.startsWith('/'));
+    const readCwd = (cur) => {
+      const p = cur?.memoizedProps;
+      if (!p || typeof p !== 'object') return '';
+      const cand =
+        p.cwd ||
+        p.workspaceRoot ||
+        p.workingDirectory ||
+        p.projectPath ||
+        p.rootPath ||
+        (cur.tag === 10 &&
+          (p.value?.cwd || p.value?.workspaceRoot || p.value?.workingDirectory || p.value?.projectPath || p.value?.rootPath)) ||
+        '';
+      return isAbsPathLike(cand) ? cand : '';
+    };
     if (main) {
       const fk = Object.keys(main).find((k) => k.startsWith('__reactFiber$'));
       const rootF = fk ? main[fk] : null;
-      const stack = rootF ? [rootF] : [];
-      let visited = 0;
-      while (stack.length && visited < 2000) {
-        const cur = stack.pop();
-        if (!cur) continue;
-        visited++;
-        const cid =
-          (typeof cur.memoizedProps?.conversationId === 'string' && cur.memoizedProps.conversationId) ||
-          (cur.tag === 10 && typeof cur.memoizedProps?.value?.conversationId === 'string' && cur.memoizedProps.value.conversationId) ||
-          null;
-        if (cid) {
-          if (!cid.startsWith('client-new-thread:')) {
-            realConvId = cid;
-            break;
-          }
-          if (!fallbackConvId) fallbackConvId = cid;
+      const readCid = (cur) =>
+        (typeof cur?.memoizedProps?.conversationId === 'string' && cur.memoizedProps.conversationId) ||
+        (cur?.tag === 10 && typeof cur?.memoizedProps?.value?.conversationId === 'string' && cur.memoizedProps.value.conversationId) ||
+        null;
+      const acceptCid = (cid) => {
+        if (!cid) return false;
+        if (!cid.startsWith('client-new-thread:')) {
+          realConvId = cid;
+          return true;
         }
-        if (cur.child) stack.push(cur.child);
-        if (cur.sibling) stack.push(cur.sibling);
+        if (!fallbackConvId) fallbackConvId = cid;
+        return false;
+      };
+      // 1) Walk UP ancestor Fibers from composer FIRST — strictly follows the primary thread and NEVER hits child/native-subagent message cards
+      if (composer) {
+        const cfk = Object.keys(composer).find((k) => k.startsWith('__reactFiber$'));
+        for (let up = cfk ? composer[cfk] : null, hops = 0; up && hops < 65; up = up.return, hops++) {
+          if (!detectedCwd) detectedCwd = readCwd(up);
+          if (!realConvId) acceptCid(readCid(up));
+          if (realConvId && detectedCwd) break;
+        }
       }
+      // 2) Walk UP ancestor Fibers from <main>
+      if (!realConvId || !detectedCwd) {
+        for (let up = rootF, hops = 0; up && hops < 45; up = up.return, hops++) {
+          if (!detectedCwd) detectedCwd = readCwd(up);
+          if (!realConvId) acceptCid(readCid(up));
+          if (realConvId && detectedCwd) break;
+        }
+      }
+      // 3) Last-resort DFS down from <main> only if ancestor walks found neither
+      if ((!realConvId || !detectedCwd) && rootF) {
+        const stack = [rootF];
+        let visited = 0;
+        while (stack.length && visited < 2500) {
+          const cur = stack.pop();
+          if (!cur) continue;
+          visited++;
+          if (!detectedCwd) detectedCwd = readCwd(cur);
+          if (!realConvId) acceptCid(readCid(cur));
+          if (realConvId && detectedCwd) break;
+          if (cur.child) stack.push(cur.child);
+          if (cur.sibling) stack.push(cur.sibling);
+        }
+      }
+    }
+    if (!realConvId) {
+      const urlRaw = `${location.pathname || ''}${location.hash || ''}${location.search || ''}`;
+      const urlMatch = urlRaw.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+      if (urlMatch) realConvId = urlMatch[0];
+    }
+    if (!realConvId) {
+      const activeLink = document.querySelector('nav a[aria-current="page"], aside a[aria-current="page"], [data-active="true"] a[href]');
+      const href = activeLink?.getAttribute('href') || '';
+      const linkMatch = href.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+      if (linkMatch) realConvId = linkMatch[0];
     }
     const convId = realConvId || fallbackConvId;
     const hdrBtn = document.querySelector('header.shell-header-controls button, header.shell-header-controls h1');
     const title = (hdrBtn?.textContent || '').trim().slice(0, 80);
-    if (convId !== activeConv.id || title !== activeConv.title) {
-      activeConv = { id: convId, title };
-      window.__agyHostApi('/active-conversation', 'POST', { conversationId: convId, title }).catch(() => {});
+    const project = detectedCwd ? detectedCwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '' : '';
+    if (convId !== activeConv.id || title !== activeConv.title || detectedCwd !== activeConv.cwd) {
+      activeConv = { id: convId, title, cwd: detectedCwd, project };
+      window.__agyHostApi('/active-conversation', 'POST', {
+        conversationId: convId,
+        title,
+        cwd: detectedCwd,
+        project
+      }).catch(() => {});
       window.dispatchEvent(new CustomEvent('agy-active-conv', { detail: activeConv }));
       render();
     }
   }
 
+  const GENERIC_CONV_TITLES = new Set(['', '新对话', '新会话', 'new thread', 'new chat', 'codex', 'chatgpt']);
+
   function isTaskInActiveConv(t) {
-    if (!activeConv.id && !activeConv.title) return true;
-    if (activeConv.id && t.parentConversationId && t.parentConversationId === activeConv.id) return true;
-    if (activeConv.title && t.parentConversationTitle && t.parentConversationTitle === activeConv.title) return true;
+    const curId = activeConv.id ? String(activeConv.id).trim() : '';
+    const taskConvId = t.parentConversationId ? String(t.parentConversationId).trim() : '';
+    if (curId && taskConvId) {
+      return taskConvId === curId;
+    }
+    if (curId && !taskConvId) {
+      return false;
+    }
+    const curTitle = activeConv.title ? String(activeConv.title).trim() : '';
+    const taskTitle = t.parentConversationTitle ? String(t.parentConversationTitle).trim() : '';
+    if (curTitle && taskTitle && !GENERIC_CONV_TITLES.has(curTitle.toLowerCase())) {
+      return taskTitle === curTitle;
+    }
     return false;
   }
 
-  function bindChatAgyRows() {
-    // Make '已使用 Agy For Codex 集成' / 'Agy run' rows in chat stream clickable to open the Gemini subagent panel
-    const nodes = document.querySelectorAll('main span, main div, main button');
-    for (const el of nodes) {
-      if (el.dataset.agyBound === '1' || el.children.length > 2) continue;
-      const txt = (el.textContent || '').trim();
-      if (/^(已使用\s+Agy\s+For\s+Codex|Agy\s+run\b)/i.test(txt)) {
-        el.dataset.agyBound = '1';
-        el.style.cursor = 'pointer';
-        el.addEventListener('click', () => {
-          const scoped = tasks.filter(isTaskInActiveConv);
-          openInNativeRightPanel(scoped[0]?.id || tasks[0]?.id || null);
-        });
+  const AGY_SINGLE_TOOL_RE = /^(?:Agy\s+(?:run|status|steer|cancel|logs|list)|agy_(?:run|status|steer|cancel|logs|list))$/i;
+  const AGY_AGGREGATE_NOISE_RE = /(已使用|已编辑|已运行|集成|edited\s+\d|ran\s+\d|used\s+agy)/i;
+  const TASK_ID_RE = /\bagy-[0-9a-f]{8}\b/gi;
+
+  function collectHintsFromObj(root) {
+    const taskIds = new Set();
+    let titleHint = '';
+    let promptHint = '';
+    const seen = new WeakSet();
+    const queue = [{ val: root, depth: 0 }];
+    let steps = 0;
+
+    while (queue.length > 0 && steps < 140) {
+      const { val, depth } = queue.shift();
+      if (val == null || depth > 6) continue;
+      steps++;
+
+      if (typeof val === 'string') {
+        if (val.length >= 12) {
+          const sample = val.length > 4000 ? val.slice(0, 512) : val;
+          TASK_ID_RE.lastIndex = 0;
+          let m;
+          while ((m = TASK_ID_RE.exec(sample)) !== null) {
+            taskIds.add(m[0].toLowerCase());
+            if (taskIds.size > 2) return { taskIds, titleHint, promptHint };
+          }
+        }
+        continue;
+      }
+
+      if (typeof val !== 'object') continue;
+      // Skip DOM nodes, Fiber nodes, and React elements to stay strictly inside data props
+      if (val.nodeType || val.$$typeof || val.stateNode !== undefined || val._owner !== undefined) continue;
+      if (seen.has(val)) continue;
+      seen.add(val);
+
+      if (Array.isArray(val)) {
+        for (let i = 0; i < Math.min(val.length, 16); i++) {
+          queue.push({ val: val[i], depth: depth + 1 });
+        }
+        continue;
+      }
+
+      if (typeof val.taskId === 'string' && /^agy-[0-9a-f]{8}$/i.test(val.taskId.trim())) {
+        taskIds.add(val.taskId.trim().toLowerCase());
+        if (taskIds.size > 2) return { taskIds, titleHint, promptHint };
+      }
+      if (!titleHint && typeof val.title === 'string' && val.title.trim() && val.title.trim().length <= 120) {
+        titleHint = val.title.trim();
+      }
+      if (!promptHint && typeof val.prompt === 'string' && val.prompt.trim()) {
+        promptHint = val.prompt.trim();
+      }
+
+      const keys = Object.keys(val);
+      for (let i = 0; i < Math.min(keys.length, 24); i++) {
+        const k = keys[i];
+        if (k === 'children' || k === 'ref' || k === 'style' || k.startsWith('__react')) continue;
+        queue.push({ val: val[k], depth: depth + 1 });
       }
     }
+    return { taskIds, titleHint, promptHint };
   }
+
+  function resolveTaskIdFromRow(el) {
+    const scoped = tasks.filter(isTaskInActiveConv);
+    const pool = scoped.length > 0 ? scoped : tasks;
+    const knownIds = new Set(tasks.map((t) => String(t.id || '').toLowerCase()));
+
+    const fk = Object.keys(el).find((k) => k.startsWith('__reactFiber$'));
+    let cur = fk ? el[fk] : null;
+    let bestTitle = '';
+    let bestPrompt = '';
+
+    for (let hop = 0; cur && hop < 28; hop++, cur = cur.return) {
+      const props = cur.memoizedProps;
+      if (!props || typeof props !== 'object') continue;
+      const { taskIds, titleHint, promptHint } = collectHintsFromObj(props);
+      if (taskIds.size > 1) {
+        // Reached a higher list/message container covering multiple tasks — stop climbing
+        break;
+      }
+      if (taskIds.size === 1) {
+        const foundId = [...taskIds][0];
+        if (knownIds.has(foundId)) return foundId;
+        const matched = tasks.find((t) => String(t.id || '').toLowerCase() === foundId);
+        if (matched) return matched.id;
+      }
+      if (!bestTitle && titleHint) bestTitle = titleHint;
+      if (!bestPrompt && promptHint) bestPrompt = promptHint;
+    }
+
+    if (bestTitle) {
+      const byTitle =
+        pool.find((t) => (t.title || '').trim() === bestTitle) ||
+        tasks.find((t) => (t.title || '').trim() === bestTitle);
+      if (byTitle) return byTitle.id;
+    }
+    if (bestPrompt) {
+      const head = bestPrompt.slice(0, 80);
+      const matchPrompt = (t) =>
+        (t.prompt || '').includes(head) ||
+        (Array.isArray(t.timeline) && t.timeline.some((turn) => (turn.prompt || '').includes(head)));
+      const byPrompt = pool.find(matchPrompt) || tasks.find(matchPrompt);
+      if (byPrompt) return byPrompt.id;
+    }
+
+    // Safe fallback: only auto-select when the active conversation has a single unambiguous task
+    return scoped.length === 1 ? scoped[0].id : null;
+  }
+
+  function findStandaloneAgyToolTarget(rawTarget) {
+    if (!rawTarget || !(rawTarget instanceof Element)) return null;
+    if (!rawTarget.closest('main')) return null;
+    if (rawTarget.closest(`#${OVERLAY_ID}, #${BAR_ID}, #${SUMMARY_SEC_ID}`)) return null;
+
+    // Walk up at most 4 small wrapper levels to find a standalone single-tool row (`Agy status` / `Agy run` ...)
+    let cur = rawTarget;
+    for (let i = 0; cur && i < 5; i++, cur = cur.parentElement) {
+      if (cur.tagName === 'MAIN' || cur.tagName === 'BODY') break;
+      const txt = (cur.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!txt) continue;
+      if (txt.length > 48 || AGY_AGGREGATE_NOISE_RE.test(txt)) return null;
+      if (AGY_SINGLE_TOOL_RE.test(txt)) {
+        const clickable = cur.closest('button, [role="button"]');
+        if (clickable) {
+          const btnTxt = (clickable.textContent || '').replace(/\s+/g, ' ').trim();
+          if (btnTxt.length > 48 || AGY_AGGREGATE_NOISE_RE.test(btnTxt) || !AGY_SINGLE_TOOL_RE.test(btnTxt)) {
+            return null;
+          }
+          return clickable;
+        }
+        return cur;
+      }
+    }
+    return null;
+  }
+
+  function onChatAgyToolClick(e) {
+    const target = findStandaloneAgyToolTarget(e.target);
+    if (!target) return;
+    const matchedId = resolveTaskIdFromRow(target);
+    openInNativeRightPanel(matchedId);
+  }
+  document.addEventListener('click', onChatAgyToolClick, false);
 
   function scheduleConvProbe() {
     if (convProbeTimer) return;
     convProbeTimer = setTimeout(() => {
       convProbeTimer = null;
       detectActiveConversation();
-      bindChatAgyRows();
     }, 250);
+  }
+
+  let audioCtx = null;
+  let nativeSoundDataUrl = null;
+  let nativeSoundLoading = false;
+  let permsHydrated = false;
+  let lastSetAppBadge = 0;
+  const seenPermIds = new Set();
+
+  function preloadNativeApprovalSound() {
+    if (nativeSoundDataUrl || nativeSoundLoading) return;
+    nativeSoundLoading = true;
+    window
+      .__agyHostApi('/sound/approval', 'GET')
+      .then((res) => {
+        if (res?.ok && res?.dataBase64) {
+          nativeSoundDataUrl = `data:${res.mime || 'audio/wav'};base64,${res.dataBase64}`;
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        nativeSoundLoading = false;
+      });
+  }
+  preloadNativeApprovalSound();
+
+  function playSynthesizedFallbackChime() {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return false;
+      if (!audioCtx) audioCtx = new AC();
+      if (audioCtx.state === 'suspended') {
+        audioCtx.resume().catch(() => {});
+      }
+      if (audioCtx.state !== 'running') return false;
+
+      const now = audioCtx.currentTime;
+      const notes = [
+        { freq: 587.33, offset: 0, dur: 0.22, gain: 0.095 },
+        { freq: 880.0, offset: 0.11, dur: 0.28, gain: 0.085 }
+      ];
+      for (const n of notes) {
+        const osc = audioCtx.createOscillator();
+        const g = audioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(n.freq, now + n.offset);
+        g.gain.setValueAtTime(0.0001, now + n.offset);
+        g.gain.linearRampToValueAtTime(n.gain, now + n.offset + 0.012);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + n.offset + n.dur);
+        osc.connect(g);
+        g.connect(audioCtx.destination);
+        osc.start(now + n.offset);
+        osc.stop(now + n.offset + n.dur + 0.02);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function playApprovalChime(overrideDataUrl = null) {
+    const src = overrideDataUrl || nativeSoundDataUrl;
+    if (src) {
+      try {
+        const audio = new Audio(src);
+        audio.volume = 0.85;
+        const p = audio.play();
+        if (p && typeof p.catch === 'function') {
+          p.catch(() => {
+            playSynthesizedFallbackChime();
+          });
+        }
+        return true;
+      } catch {}
+    }
+    preloadNativeApprovalSound();
+    return playSynthesizedFallbackChime();
+  }
+
+  window.__agyPreviewApprovalAlert = (opts = {}) => {
+    const { dataUrl = null, durationMs = 5000, title = '测试授权提示（预览）' } = opts || {};
+    if (dataUrl) nativeSoundDataUrl = dataUrl;
+    const prevTasks = tasks;
+    const demoPermId = `perm-demo-${Date.now()}`;
+    const demoTask = {
+      id: 'agy-demo-preview',
+      title: 'Gemini 授权提示预览',
+      status: 'running',
+      model: 'gemini-4-neon-high',
+      parentConversationId: activeConv.id,
+      parentConversationTitle: activeConv.title,
+      pendingPermission: {
+        id: demoPermId,
+        title,
+        options: [
+          { optionId: 'allow', kind: 'allow_once', name: 'Allow' },
+          { optionId: 'deny', kind: 'reject_once', name: 'Deny' }
+        ]
+      }
+    };
+    tasks = [demoTask, ...prevTasks];
+    render();
+    setTimeout(() => {
+      tasks = tasks.filter((t) => t.id !== 'agy-demo-preview');
+      render();
+    }, Math.max(1500, Number(durationMs) || 5000));
+    return { ok: true, usedNativeSound: Boolean(nativeSoundDataUrl) };
+  };
+
+  function isGeminiPanelVisible() {
+    return Boolean(overlay.isConnected && isVisible(overlay));
+  }
+
+  function findRightPanelToggleButton() {
+    const toolbar = [...document.querySelectorAll('[role="toolbar"][aria-label="聊天工具栏"], [role="toolbar"]')].find(isVisible);
+    if (!toolbar) return null;
+    return (
+      [...toolbar.querySelectorAll('button')]
+        .filter(isVisible)
+        .sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right)[0] || null
+    );
+  }
+
+  function syncCornerBadgeOn(el, count) {
+    if (!el || !el.isConnected) return;
+    let badge = el.querySelector(':scope > .agy-corner-badge');
+    if (count > 0) {
+      if (getComputedStyle(el).position === 'static') {
+        el.style.position = 'relative';
+      }
+      if (!badge) {
+        badge = document.createElement('span');
+        badge.className = 'agy-corner-badge';
+        el.appendChild(badge);
+      }
+      badge.textContent = count > 9 ? '9+' : String(count);
+    } else if (badge) {
+      badge.remove();
+    }
+  }
+
+  function syncApprovalBadgesAndAlerts() {
+    const pendingTasks = tasks.filter((t) => Boolean(t.pendingPermission));
+    const count = pendingTasks.length;
+
+    // 1) Taskbar / Dock app icon numeric badge (only clear if we previously set it)
+    if (typeof navigator !== 'undefined' && typeof navigator.setAppBadge === 'function') {
+      if (count > 0) {
+        if (lastSetAppBadge !== count) {
+          lastSetAppBadge = count;
+          navigator.setAppBadge(count).catch(() => {});
+        }
+      } else if (lastSetAppBadge > 0) {
+        lastSetAppBadge = 0;
+        if (typeof navigator.clearAppBadge === 'function') {
+          navigator.clearAppBadge().catch(() => {});
+        }
+      }
+    }
+
+    // 2) In-app top-right corner badges on Codex right-panel toggle button and Gemini tab
+    document.querySelectorAll('.agy-corner-badge').forEach((b) => {
+      const p = b.parentElement;
+      if (!p || !p.isConnected) b.remove();
+    });
+    const toggleBtn = findRightPanelToggleButton();
+    const geminiTab = patchedTabBtn && patchedTabBtn.isConnected ? patchedTabBtn : null;
+    if (toggleBtn) syncCornerBadgeOn(toggleBtn, count);
+    if (geminiTab) syncCornerBadgeOn(geminiTab, count);
+
+    // 3) One-shot sound + OS desktop notification ONLY when a brand-new permission request appears
+    if (!permsHydrated) {
+      for (const t of pendingTasks) {
+        if (t.pendingPermission?.id) seenPermIds.add(t.pendingPermission.id);
+      }
+      permsHydrated = true;
+      return;
+    }
+
+    const newlyPending = [];
+    for (const t of pendingTasks) {
+      const pid = t.pendingPermission?.id;
+      if (pid && !seenPermIds.has(pid)) {
+        seenPermIds.add(pid);
+        newlyPending.push(t);
+      }
+    }
+    if (seenPermIds.size > 200) {
+      const keep = new Set(pendingTasks.map((t) => t.pendingPermission?.id).filter(Boolean));
+      seenPermIds.clear();
+      for (const id of keep) seenPermIds.add(id);
+    }
+
+    if (newlyPending.length > 0) {
+      const soundPlayed = playApprovalChime();
+      const shouldNotifyOs =
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'granted' &&
+        (document.hidden || !document.hasFocus() || !isGeminiPanelVisible());
+      if (shouldNotifyOs) {
+        const first = newlyPending[0];
+        const perm = first.pendingPermission;
+        const body =
+          newlyPending.length > 1
+            ? tr(
+                `${first.title || 'Gemini'} 等 ${newlyPending.length} 个子代理等待授权`,
+                `${first.title || 'Gemini'} and ${newlyPending.length - 1} more need approval`
+              )
+            : `${first.title || 'Gemini'}：${perm?.title || tr('请求执行操作', 'Action requires approval')}`;
+        try {
+          const n = new Notification(tr('Gemini 需要授权', 'Gemini needs approval'), {
+            body,
+            tag: `agy-perm-${perm?.id || Date.now()}`,
+            silent: soundPlayed
+          });
+          n.onclick = () => {
+            try {
+              window.focus();
+            } catch {}
+            openInNativeRightPanel(first.id);
+            n.close();
+          };
+        } catch {}
+      }
+    }
   }
 
   function render() {
     ensureMounted();
-    bindChatAgyRows();
+    syncApprovalBadgesAndAlerts();
     const scopedTasks = tasks.filter(isTaskInActiveConv);
+    const globalPendingPermTasks = tasks.filter((t) => Boolean(t.pendingPermission));
     const running = scopedTasks.filter((t) => t.status === 'running');
     const doneCount = scopedTasks.filter((t) => t.status === 'completed').length;
 
@@ -719,8 +1290,22 @@
       }
     }
 
-    const activeItems = tasks.filter((t) => t.status === 'running' || Boolean(t.pendingPermission));
+    // Include ALL pending-approval tasks globally (even from other chats) + active tasks in current chat
+    const activeById = new Map();
+    for (const t of globalPendingPermTasks) activeById.set(t.id, t);
+    for (const t of scopedTasks) {
+      if (t.status === 'running' || Boolean(t.pendingPermission)) activeById.set(t.id, t);
+    }
+    const activeItems = [...activeById.values()];
     const pendingPermTasks = activeItems.filter((t) => Boolean(t.pendingPermission));
+    const pillTrigger = bar.querySelector('#agy-pill-btn');
+    const pillBadge = bar.querySelector('#agy-pill-badge');
+    if (pillTrigger) pillTrigger.classList.toggle('has-perm', pendingPermTasks.length > 0);
+    if (pillBadge) {
+      pillBadge.style.display = pendingPermTasks.length > 0 ? 'inline-flex' : 'none';
+      pillBadge.textContent = pendingPermTasks.length > 9 ? '9+' : String(pendingPermTasks.length);
+    }
+
     if (activeItems.length > 0) {
       bar.classList.add('visible');
       const txt = bar.querySelector('#agy-em-bar-text');
@@ -732,33 +1317,75 @@
       if (txt) {
         txt.textContent =
           pendingPermTasks.length > 0
-            ? tr(`${pendingPermTasks.length} 个 Gemini 子智能体待审核`, `${pendingPermTasks.length} Gemini ${pendingPermTasks.length === 1 ? 'subagent needs' : 'subagents need'} approval`)
+            ? tr('Gemini 子智能体待授权', 'Gemini approval needed')
             : tr(`${activeItems.length} 个 Gemini 子智能体运行中`, `${activeItems.length} Gemini ${activeItems.length === 1 ? 'subagent' : 'subagents'} running`);
       }
       if (headLabel) {
         headLabel.textContent =
           pendingPermTasks.length > 0
-            ? tr('待审核 / 运行中的子智能体', 'Pending / Running Gemini subagents')
+            ? tr('待授权 / 运行中的子智能体', 'Pending / Running Gemini subagents')
             : tr('运行中的 Gemini 子智能体', 'Running Gemini subagents');
       }
       if (headCnt) headCnt.textContent = String(activeItems.length);
       if (popList) {
         popList.innerHTML = '';
         for (const t of activeItems) {
-          const row = document.createElement('button');
-          row.type = 'button';
+          const row = document.createElement('div');
           row.className = 'agy-pill-row';
-          const dotColor = t.pendingPermission ? '#f5b731' : '#4c82fb';
+          row.setAttribute('role', 'button');
+          row.tabIndex = 0;
+          const perm = t.pendingPermission;
+          const dotColor = perm ? '#f5b731' : '#4c82fb';
           const modelLabel =
             (latestSnapshot?.availableModels || []).find((m) => m.modelId === t.model)?.name ||
             t.model ||
             'Gemini';
-          const subText = t.pendingPermission
-            ? `${tr('等待审核', 'Approval needed')} · ${t.pendingPermission.title}`
+          const subText = perm
+            ? `${tr('等待授权', 'Approval needed')}：${perm.title}`
             : `Antigravity / ${modelLabel}`;
           row.innerHTML = `<span class="agy-pill-dot" style="background:${dotColor};"></span><span class="agy-pill-row-body"><span class="agy-pill-row-title"></span><span class="agy-pill-row-sub"></span></span>`;
           row.querySelector('.agy-pill-row-title').textContent = t.title || 'Gemini 子智能体';
           row.querySelector('.agy-pill-row-sub').textContent = subText;
+          if (perm && perm.id) {
+            const actions = document.createElement('span');
+            actions.className = 'agy-pill-actions';
+            const allowOpt =
+              (Array.isArray(perm.options) &&
+                (perm.options.find((o) => o.kind === 'allow_once' || o.kind === 'allow_always') || perm.options[0])) ||
+              null;
+            const denyOpt =
+              (Array.isArray(perm.options) && perm.options.find((o) => o.kind === 'reject_once' || o.kind === 'reject_always')) ||
+              null;
+            if (allowOpt) {
+              const allowBtn = document.createElement('button');
+              allowBtn.type = 'button';
+              allowBtn.className = 'agy-pill-act-btn allow';
+              allowBtn.textContent = tr('允许', 'Allow');
+              allowBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                window
+                  .__agyHostApi(`/permissions/${encodeURIComponent(perm.id)}/resolve`, 'POST', {
+                    optionId: allowOpt.optionId
+                  })
+                  .catch(() => {});
+              });
+              actions.appendChild(allowBtn);
+            }
+            const denyBtn = document.createElement('button');
+            denyBtn.type = 'button';
+            denyBtn.className = 'agy-pill-act-btn';
+            denyBtn.textContent = tr('拒绝', 'Deny');
+            denyBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              window
+                .__agyHostApi(`/permissions/${encodeURIComponent(perm.id)}/resolve`, 'POST', {
+                  optionId: denyOpt ? denyOpt.optionId : null
+                })
+                .catch(() => {});
+            });
+            actions.appendChild(denyBtn);
+            row.appendChild(actions);
+          }
           row.addEventListener('click', (e) => {
             e.stopPropagation();
             bar.setAttribute('data-open', 'false');
@@ -794,9 +1421,20 @@
     render();
   };
 
+  detectActiveConversation();
+  if (prevOverlayPanel && prevOverlayPanel.isConnected) {
+    mountIntoPanel(prevOverlayPanel);
+  }
+
   window.__agyCodexCleanup = () => {
     themeObs.disconnect();
     domObs.disconnect();
+    document.removeEventListener('click', onChatAgyToolClick, false);
+    document.querySelectorAll('.agy-corner-badge').forEach((b) => b.remove());
+    if (lastSetAppBadge > 0 && typeof navigator !== 'undefined' && typeof navigator.clearAppBadge === 'function') {
+      lastSetAppBadge = 0;
+      navigator.clearAppBadge().catch(() => {});
+    }
     if (unmountReact) {
       try {
         unmountReact();

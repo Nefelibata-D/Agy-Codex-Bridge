@@ -87,8 +87,10 @@ const MCP_INSTRUCTIONS = [
   '- If an MCP tool fails or is unreachable, call `agy_logs` or report the error to the user and STOP — never fall back to shell/HTTP.',
   '- Always pass `cwd` (current project root) and a short descriptive `title` to `agy_run`.',
   '- Prefer `wait: true` (default) for Q&A, code reviews, and multi-turn collaboration; use `wait: false` when doing concurrent work.',
-  '- Reuse `taskId` in `agy_run` for follow-up turns in the same session.',
+  '- Session lifecycle (IMPORTANT — do NOT reuse one session forever): pass `taskId` ONLY for closely related follow-ups/re-checks on the same topic; OMIT `taskId` to start a fresh session (with a new `title`) whenever switching topics/subtasks, needing an unbiased independent review, or when `context` gets high (~40-50%+).',
   '- Use `agy_status({ taskId })` for incremental progress supervision (phase, context %, brief recent action titles & output delta; hides internal thinking and raw tool payloads), or `agy_status({ taskId, wait: true })` to wait for completion.',
+  '- Use `agy_wait({ taskIds? })` when running background Gemini subagents to wait until any subagent completes or sends a `pendingQuestion` needing your reply.',
+  '- When any tool response includes `pendingQuestion`, reply via `agy_steer({ taskId, prompt })` — if Gemini is waiting (within 90s), the reply is delivered in-place without interrupting its turn.',
   '- Use `agy_steer({ taskId, prompt })` to redirect a running Gemini subagent mid-flight.',
   '- If a response includes `interventionCount > 0`, the user steered Gemini directly in the UI — respect the user\'s steered direction.',
   '- Choose `mode`: `"plan"` for read-only reviews/analysis, `"default"` or `"accept-edits"` when edits/commands need UI approval, `"auto"` only when explicitly requested.',
@@ -106,7 +108,11 @@ const TOOLS = [
         prompt: { type: 'string', description: 'Task or follow-up message for the Gemini subagent.' },
         cwd: { type: 'string', description: 'Primary project working directory.' },
         title: { type: 'string', description: 'Short subagent label shown in Codex UI.' },
-        taskId: { type: 'string', description: 'Existing subagent taskId to continue in the same session.' },
+        taskId: {
+          type: 'string',
+          description:
+            'Existing taskId ONLY for tightly related follow-ups on the same topic. Omit to start a fresh session for new topics, unbiased reviews, or when prior context is large.'
+        },
         mode: {
           type: 'string',
           enum: ['default', 'accept-edits', 'auto', 'plan'],
@@ -136,15 +142,34 @@ const TOOLS = [
   {
     name: 'agy_steer',
     description:
-      'Steer a running Gemini subagent mid-flight (cancels the current turn and immediately continues in the same session with the new instruction).',
+      'Reply in-place to a Gemini subagent\'s pending question (without interrupting its turn when it is waiting for a reply), or steer a running subagent mid-flight (cancels the current turn and immediately continues in the same session).',
     inputSchema: {
       type: 'object',
       properties: {
-        taskId: { type: 'string', description: 'Running subagent taskId to steer.' },
-        prompt: { type: 'string', description: 'New steering/correction instruction.' },
-        wait: { type: 'boolean', description: 'Wait for the steered turn to finish (default true).' }
+        taskId: { type: 'string', description: 'Running subagent taskId to reply to or steer.' },
+        prompt: { type: 'string', description: 'Reply to the pending question or new steering instruction.' },
+        wait: { type: 'boolean', description: 'Wait for the turn to finish or raise another question (default true).' }
       },
       required: ['taskId', 'prompt']
+    }
+  },
+  {
+    name: 'agy_wait',
+    description:
+      'Wait until any running Gemini subagent finishes or raises a pendingQuestion needing a parent reply (returns immediately if a question or completed task is already waiting).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        taskIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional subagent taskIds to monitor; omit to wait on all running Gemini subagents.'
+        },
+        timeoutSec: {
+          type: 'number',
+          description: 'Max seconds to wait (default 120, range 5-180).'
+        }
+      }
     }
   },
   {
@@ -176,6 +201,45 @@ const TOOLS = [
 
 const deliveredTurnByTask = new Map();
 const lastStatusStateByTask = new Map();
+const seenChildMsgIdsByTask = new Map();
+
+function extractUnreadChildMessages(task) {
+  const list = Array.isArray(task?.parentMessages) ? task.parentMessages : [];
+  if (list.length === 0) return [];
+  let seen = seenChildMsgIdsByTask.get(task.id);
+  if (!seen) {
+    seen = new Set();
+    seenChildMsgIdsByTask.set(task.id, seen);
+  }
+  const now = Date.now();
+  const unread = [];
+  for (const m of list) {
+    if (!m || m.status !== 'sent' || seen.has(m.id)) continue;
+    seen.add(m.id);
+    unread.push({
+      msgId: m.id,
+      message: m.message,
+      ageSec: Math.max(0, Math.round((now - (m.createdAt || now)) / 1000))
+    });
+  }
+  return unread;
+}
+
+function formatPendingQuestion(task) {
+  const q = task?.pendingQuestion;
+  if (!q || (q.status !== 'waiting' && q.status !== 'pending')) return null;
+  const waitingForReply = q.status === 'waiting';
+  return {
+    msgId: q.id,
+    message: q.message,
+    waitingForReply,
+    timedOutWait: q.status === 'pending',
+    ageSec: Math.max(0, Math.round((Date.now() - (q.createdAt || Date.now())) / 1000)),
+    hint: waitingForReply
+      ? 'Gemini is currently waiting (up to 90s) for your reply. Call agy_steer({ taskId, prompt }) to answer in-place without cancelling its turn.'
+      : 'Gemini waited 90s and continued other work while keeping this question queued. Call agy_steer({ taskId, prompt }) to send your answer.'
+  };
+}
 
 function getLatestTurn(task) {
   const timeline = Array.isArray(task?.timeline) ? task.timeline : [];
@@ -189,8 +253,21 @@ function getTurnNumber(task) {
 
 function getLatestTurnOutput(task) {
   const latest = getLatestTurn(task);
-  if (latest && typeof latest.output === 'string') {
-    return latest.output.trim();
+  if (latest) {
+    const blocks = Array.isArray(latest.blocks) ? latest.blocks : [];
+    const trailingParts = [];
+    for (let i = blocks.length - 1; i >= 0; i--) {
+      const b = blocks[i];
+      if (b?.type === 'thought') continue;
+      if (b?.type === 'text' && typeof b.text === 'string') {
+        trailingParts.unshift(b.text);
+      } else {
+        break;
+      }
+    }
+    const trailingText = trailingParts.join('').trim();
+    if (trailingText) return trailingText;
+    if (typeof latest.output === 'string') return latest.output.trim();
   }
   return typeof task?.output === 'string' ? task.output.trim() : '';
 }
@@ -225,6 +302,7 @@ function summarizePlan(task) {
 }
 
 function derivePhase(task) {
+  if (task?.pendingQuestion?.status === 'waiting') return 'waiting_parent';
   if (task?.pendingPermission) return 'waiting_approval';
   const latest = getLatestTurn(task);
   const blocks = Array.isArray(latest?.blocks) ? latest.blocks : [];
@@ -251,10 +329,12 @@ function formatCompactTask(task, { source = 'status' } = {}) {
   const elapsedSec = getElapsedSec(task);
   const interveneCount = Number(task?.interventionCount) || 0;
   const contextPct = formatContextPct(task);
+  const unreadMessages = extractUnreadChildMessages(task);
+  const pendingQuestion = formatPendingQuestion(task);
 
   if (task.status === 'completed') {
     lastStatusStateByTask.delete(task.id);
-    if (source === 'status' && deliveredTurnByTask.get(task.id) === turn) {
+    if (source === 'status' && deliveredTurnByTask.get(task.id) === turn && unreadMessages.length === 0 && !pendingQuestion) {
       return JSON.stringify(
         {
           taskId: task.id,
@@ -271,10 +351,32 @@ function formatCompactTask(task, { source = 'status' } = {}) {
     const meta = [`taskId=${task.id}`, `turn=${turn}`, 'status=completed'];
     if (contextPct) meta.push(`context=${contextPct}`);
     if (interveneCount > 0) meta.push(`interventionCount=${interveneCount}`);
-    return `[${meta.join(' | ')}]\n\n${output || '(no output)'}`;
+    const extras = [];
+    if (unreadMessages.length > 0) {
+      extras.push(`Child notices:\n${unreadMessages.map((m) => `- [${m.msgId}] ${m.message}`).join('\n')}`);
+    }
+    if (pendingQuestion) {
+      extras.push(`Pending question [${pendingQuestion.msgId}]: ${pendingQuestion.message}\n(${pendingQuestion.hint})`);
+    }
+    const body = output || '(no output)';
+    return extras.length > 0
+      ? `[${meta.join(' | ')}]\n\n${body}\n\n${extras.join('\n\n')}`
+      : `[${meta.join(' | ')}]\n\n${body}`;
   }
 
   if (task.status === 'running') {
+    if (source === 'steer' && task.repliedInPlace) {
+      const payload = {
+        taskId: task.id,
+        status: 'running',
+        turn,
+        repliedInPlace: true,
+        answeredMsgId: task.answeredMsgId || null
+      };
+      if (unreadMessages.length > 0) payload.childMessages = unreadMessages;
+      return JSON.stringify(payload, null, 2);
+    }
+
     const latest = getLatestTurn(task);
     const phase = derivePhase(task);
     const tools = Array.isArray(latest?.tools) ? latest.tools : [];
@@ -284,12 +386,13 @@ function formatCompactTask(task, { source = 'status' } = {}) {
     const waitingTitle = task.pendingPermission?.title
       ? String(task.pendingPermission.title).replace(/\s+/g, ' ').slice(0, 120)
       : '';
+    const pqSig = pendingQuestion ? `${pendingQuestion.msgId}:${pendingQuestion.waitingForReply}` : '';
 
     const prev = source === 'status' ? lastStatusStateByTask.get(task.id) : null;
     const prevSameTurn = prev && prev.turn === turn ? prev : null;
 
-    const sig = JSON.stringify([phase, actionLabels, rawOutput.length, planSummary, waitingTitle, interveneCount]);
-    if (prevSameTurn && prevSameTurn.sig === sig) {
+    const sig = JSON.stringify([phase, actionLabels, rawOutput.length, planSummary, waitingTitle, pqSig, interveneCount]);
+    if (prevSameTurn && prevSameTurn.sig === sig && unreadMessages.length === 0) {
       const payload = {
         taskId: task.id,
         status: 'running',
@@ -299,6 +402,7 @@ function formatCompactTask(task, { source = 'status' } = {}) {
         toolCalls: tools.length,
         unchanged: true
       };
+      if (pendingQuestion) payload.pendingQuestion = pendingQuestion;
       if (waitingTitle) {
         payload.waitingApproval = `Waiting for user approval in Codex UI: ${waitingTitle}`;
       }
@@ -345,6 +449,8 @@ function formatCompactTask(task, { source = 'status' } = {}) {
     }
     if (recentActions.length > 0) payload.recentActions = recentActions;
     if (outputPreview) payload.outputPreview = outputPreview;
+    if (unreadMessages.length > 0) payload.childMessages = unreadMessages;
+    if (pendingQuestion) payload.pendingQuestion = pendingQuestion;
     if (waitingTitle) {
       payload.waitingApproval = `Waiting for user approval in Codex UI: ${waitingTitle}`;
     }
@@ -360,6 +466,8 @@ function formatCompactTask(task, { source = 'status' } = {}) {
     elapsedSec
   };
   if (contextPct) payload.context = contextPct;
+  if (unreadMessages.length > 0) payload.childMessages = unreadMessages;
+  if (pendingQuestion) payload.pendingQuestion = pendingQuestion;
   if (interveneCount > 0) payload.interventionCount = interveneCount;
   if (task.error) payload.error = String(task.error).slice(0, 400);
   return JSON.stringify(payload, null, 2);
@@ -414,11 +522,60 @@ async function handleToolCall(name, args = {}) {
       method: 'POST',
       body: {
         prompt: args.prompt,
+        source: 'mcp',
         wait: args.wait !== false,
         timeoutMs: 180000
       }
     });
     return { content: [{ type: 'text', text: formatCompactTask(task, { source: 'steer' }) }] };
+  }
+
+  if (name === 'agy_wait') {
+    const waitSec = Math.min(180, Math.max(5, Number(args.timeoutSec) || 120));
+    const res = await brokerFetch('/tasks/wait', {
+      method: 'POST',
+      body: {
+        taskIds: Array.isArray(args.taskIds) && args.taskIds.length > 0 ? args.taskIds : undefined,
+        timeoutMs: waitSec * 1000
+      }
+    });
+    const list = Array.isArray(res?.tasks) ? res.tasks : [];
+    if (list.length === 0) {
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(
+              { wokenBy: res?.wokenBy || 'none', message: 'No running Gemini subagents or pending questions.' },
+              null,
+              2
+            )
+          }
+        ]
+      };
+    }
+    if (list.length === 1) {
+      return { content: [{ type: 'text', text: formatCompactTask(list[0], { source: 'wait' }) }] };
+    }
+    return {
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify(
+            {
+              wokenBy: res?.wokenBy || 'completed',
+              tasks: list.map((t) => ({
+                taskId: t.id,
+                status: t.status,
+                summary: formatCompactTask(t, { source: 'wait' })
+              }))
+            },
+            null,
+            2
+          )
+        }
+      ]
+    };
   }
 
   if (name === 'agy_cancel') {
@@ -446,14 +603,18 @@ async function handleToolCall(name, args = {}) {
 
   if (name === 'agy_list') {
     const data = await brokerFetch('/tasks');
-    const list = (data.tasks || []).map((t) => ({
-      taskId: t.id,
-      title: t.title,
-      cwd: t.cwd,
-      status: t.status,
-      turn: getTurnNumber(t),
-      elapsedSec: getElapsedSec(t)
-    }));
+    const list = (data.tasks || []).map((t) => {
+      const item = {
+        taskId: t.id,
+        title: t.title,
+        cwd: t.cwd,
+        status: t.status,
+        turn: getTurnNumber(t),
+        elapsedSec: getElapsedSec(t)
+      };
+      if (t.pendingQuestion) item.hasPendingQuestion = true;
+      return item;
+    });
     return { content: [{ type: 'text', text: JSON.stringify(list, null, 2) }] };
   }
 
@@ -497,7 +658,7 @@ process.stdin.on('data', async (chunk) => {
           result: {
             protocolVersion: params?.protocolVersion || '2024-11-05',
             capabilities: { tools: {} },
-            serverInfo: { name: 'agy-for-codex', version: '1.0.7' },
+            serverInfo: { name: 'agy-for-codex', version: '1.0.8' },
             instructions: MCP_INSTRUCTIONS
           }
         });

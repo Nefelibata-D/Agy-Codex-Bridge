@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AgyAcpManager } from './agy-acp.mjs';
-import { getBrokerLogFile } from './paths.mjs';
+import { findCodexNotificationSound, getBrokerLogFile } from './paths.mjs';
 import { UpdateManager } from './updater.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -44,7 +44,8 @@ const UI_DIST_DIR = path.resolve(__dirname, '..', 'ui', 'dist');
 
 const manager = new AgyAcpManager({
   defaultCwd: process.env.AGY_DEFAULT_CWD || process.cwd(),
-  autoApprove: process.env.AGY_AUTO_APPROVE !== 'false'
+  autoApprove: process.env.AGY_AUTO_APPROVE !== 'false',
+  brokerPort: BROKER_PORT
 });
 manager.on('stderr', (text) => console.warn('[agy-acp stderr]', text));
 manager.on('exit', ({ code, signal }) => console.warn(`[agy-acp exit] code=${code} signal=${signal}`));
@@ -58,7 +59,95 @@ setTimeout(() => {
 const sseClients = new Set();
 let sseTimer = null;
 let sseDirty = false;
-let activeConversation = { id: null, title: '' };
+let activeConversation = { id: null, title: '', cwd: '', project: '' };
+let cachedApprovalSound = undefined;
+
+function getApprovalSoundPayload() {
+  if (cachedApprovalSound !== undefined) return cachedApprovalSound;
+  try {
+    const soundPath = findCodexNotificationSound();
+    if (soundPath && fs.existsSync(soundPath)) {
+      const buf = fs.readFileSync(soundPath);
+      if (buf.length > 0 && buf.length <= 2 * 1024 * 1024) {
+        cachedApprovalSound = {
+          ok: true,
+          mime: 'audio/wav',
+          name: path.basename(soundPath),
+          dataBase64: buf.toString('base64')
+        };
+        return cachedApprovalSound;
+      }
+    }
+  } catch {}
+  cachedApprovalSound = { ok: false };
+  return cachedApprovalSound;
+}
+
+function normalizeCwdKey(cwd) {
+  if (!cwd || typeof cwd !== 'string') return '';
+  return path.resolve(cwd).replace(/[\\/]+$/, '').toLowerCase();
+}
+
+function resolveParentConversationForTask(body) {
+  const explicitId = body.parentConversationId || null;
+  const explicitTitle = body.parentConversationTitle || '';
+  if (explicitId) return { id: explicitId, title: explicitTitle };
+
+  const taskCwdKey = normalizeCwdKey(body.cwd);
+  const existingTasks = manager.listTasks();
+  const activeId = activeConversation.id || null;
+  const activeTitle = activeConversation.title || '';
+  const activeCwdKey = normalizeCwdKey(activeConversation.cwd);
+  const activeProject = (activeConversation.project || '').trim().toLowerCase();
+
+  // Protect background chats from being misattributed when the user switches to a different project in Codex Desktop
+  if (taskCwdKey) {
+    const activeKnownTask = existingTasks.find(
+      (t) =>
+        ((activeId && t.parentConversationId === activeId) ||
+          (!activeId && activeTitle && t.parentConversationTitle === activeTitle)) &&
+        normalizeCwdKey(t.cwd)
+    );
+    const effectiveActiveCwd = activeCwdKey || (activeKnownTask ? normalizeCwdKey(activeKnownTask.cwd) : '');
+    const sameCwdTask = existingTasks.find(
+      (t) =>
+        normalizeCwdKey(t.cwd) === taskCwdKey &&
+        (t.parentConversationId || t.parentConversationTitle)
+    );
+    const cwdBase = path.basename(taskCwdKey).toLowerCase();
+    const activeIsDifferentProject =
+      Boolean(effectiveActiveCwd && effectiveActiveCwd !== taskCwdKey) ||
+      Boolean(!effectiveActiveCwd && activeProject && cwdBase && activeProject !== cwdBase);
+
+    if (activeIsDifferentProject) {
+      if (sameCwdTask) {
+        return {
+          id: sameCwdTask.parentConversationId || null,
+          title: sameCwdTask.parentConversationTitle || ''
+        };
+      }
+      return { id: null, title: '' };
+    }
+
+    if (sameCwdTask) {
+      const activeMentionsProject = Boolean(cwdBase && activeTitle.toLowerCase().includes(cwdBase));
+      if (!activeId && !activeMentionsProject && sameCwdTask.parentConversationId) {
+        return {
+          id: sameCwdTask.parentConversationId,
+          title: sameCwdTask.parentConversationTitle || ''
+        };
+      }
+      if (!activeId && activeTitle && sameCwdTask.parentConversationTitle === activeTitle && sameCwdTask.parentConversationId) {
+        return {
+          id: sameCwdTask.parentConversationId,
+          title: activeTitle
+        };
+      }
+    }
+  }
+
+  return { id: activeId, title: activeTitle };
+}
 
 function buildSnapshot() {
   return {
@@ -248,11 +337,19 @@ async function handleEmbedAction(raw) {
     const url = new URL(apiPath, 'http://127.0.0.1');
     const p = url.pathname;
     if (method === 'GET' && p === '/snapshot') return reply(true, buildSnapshot());
+    if (method === 'GET' && p === '/sound/approval') return reply(true, getApprovalSoundPayload());
     if (method === 'POST' && p === '/active-conversation') {
       const nextId = typeof body?.conversationId === 'string' ? body.conversationId : null;
       const nextTitle = typeof body?.title === 'string' ? body.title : '';
-      if (nextId !== activeConversation.id || nextTitle !== activeConversation.title) {
-        activeConversation = { id: nextId, title: nextTitle };
+      const nextCwd = typeof body?.cwd === 'string' ? body.cwd : '';
+      const nextProject = typeof body?.project === 'string' ? body.project : '';
+      if (
+        nextId !== activeConversation.id ||
+        nextTitle !== activeConversation.title ||
+        nextCwd !== activeConversation.cwd ||
+        nextProject !== activeConversation.project
+      ) {
+        activeConversation = { id: nextId, title: nextTitle, cwd: nextCwd, project: nextProject };
         scheduleBroadcast();
       }
       return reply(true, activeConversation);
@@ -273,6 +370,7 @@ async function handleEmbedAction(raw) {
       return reply(true, await manager.loadSession(body || {}));
     }
     if (method === 'POST' && p === '/tasks') {
+      const parentConv = resolveParentConversationForTask(body || {});
       const task = await manager.startTask({
         prompt: body.prompt,
         title: body.title,
@@ -283,8 +381,8 @@ async function handleEmbedAction(raw) {
         thoughtLevel: body.thoughtLevel,
         taskId: body.taskId,
         sessionId: body.sessionId,
-        parentConversationId: body.parentConversationId || activeConversation.id || null,
-        parentConversationTitle: body.parentConversationTitle || activeConversation.title || '',
+        parentConversationId: parentConv.id,
+        parentConversationTitle: parentConv.title,
         source: body.source || 'ui'
       });
       return reply(true, task);
@@ -516,6 +614,9 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && p === '/snapshot') {
       return sendJson(res, 200, buildSnapshot());
     }
+    if (req.method === 'GET' && p === '/sound/approval') {
+      return sendJson(res, 200, getApprovalSoundPayload());
+    }
     if (req.method === 'POST' && p === '/warmup') {
       return sendJson(res, 200, await manager.warmupMetadata());
     }
@@ -535,6 +636,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && p === '/tasks') {
       const body = await readBody(req);
+      const parentConv = resolveParentConversationForTask(body);
       const task = await manager.startTask({
         prompt: body.prompt,
         title: body.title,
@@ -547,8 +649,8 @@ const server = http.createServer(async (req, res) => {
         embeddedContext: body.embeddedContext,
         taskId: body.taskId,
         sessionId: body.sessionId,
-        parentConversationId: body.parentConversationId || activeConversation.id || null,
-        parentConversationTitle: body.parentConversationTitle || activeConversation.title || '',
+        parentConversationId: parentConv.id,
+        parentConversationTitle: parentConv.title,
         source: body.source || 'mcp'
       });
       if (body.wait) {
@@ -589,9 +691,13 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'DELETE' && p === '/tasks') {
       return sendJson(res, 200, await manager.clearAllTasks());
     }
+    if (req.method === 'POST' && p === '/tasks/wait') {
+      const body = await readBody(req);
+      return sendJson(res, 200, await manager.waitAnyTasks(body?.taskIds || null, Number(body?.timeoutMs) || 120000));
+    }
     if (p.startsWith('/tasks/')) {
       const rest = p.slice('/tasks/'.length);
-      const [rawId, sub] = rest.split('/');
+      const [rawId, sub, rawThird, fourth] = rest.split('/');
       const id = decodeURIComponent(rawId || '');
       if (req.method === 'GET' && !sub) {
         const task = manager.getTask(id);
@@ -603,6 +709,14 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'GET' && sub === 'logs') {
         return sendJson(res, 200, { logs: manager.getLogs(id) });
       }
+      if (req.method === 'POST' && sub === 'messages' && !rawThird) {
+        const body = await readBody(req);
+        return sendJson(res, 200, await manager.postChildMessage(id, body || {}));
+      }
+      if (req.method === 'POST' && sub === 'messages' && rawThird && fourth === 'withdraw') {
+        const msgId = decodeURIComponent(rawThird);
+        return sendJson(res, 200, manager.withdrawChildQuestion(id, msgId));
+      }
       if (req.method === 'POST' && sub === 'wait') {
         const body = await readBody(req);
         return sendJson(res, 200, await manager.waitTask(id, Number(body.timeoutMs) || 120000));
@@ -612,7 +726,7 @@ const server = http.createServer(async (req, res) => {
       }
       if (req.method === 'POST' && sub === 'steer') {
         const body = await readBody(req);
-        const steered = await manager.steerTask(id, body.prompt);
+        const steered = await manager.steerTask(id, body.prompt, { source: body.source || 'mcp' });
         if (body.wait) {
           return sendJson(res, 200, await manager.waitTask(id, Number(body.timeoutMs || 180000)));
         }

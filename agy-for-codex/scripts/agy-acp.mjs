@@ -3,8 +3,11 @@ import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { getAgyCliDir, getStateFile, resolveAgyBin } from './paths.mjs';
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PARENT_BRIDGE_MCP = path.join(__dirname, 'parent-bridge-mcp.mjs');
 const AGY_BIN = resolveAgyBin();
 const MAX_RPC_LOGS = 200;
 const DEFAULT_STATE_FILE = getStateFile();
@@ -23,6 +26,7 @@ export class AgyAcpManager extends EventEmitter {
     super();
     this.defaultCwd = options.defaultCwd || process.cwd();
     this.autoApprove = options.autoApprove !== false;
+    this.brokerPort = Number(options.brokerPort) || null;
     this.stateFile = options.stateFile || DEFAULT_STATE_FILE;
     this.saveTimer = null;
     this.proc = null;
@@ -52,6 +56,12 @@ export class AgyAcpManager extends EventEmitter {
     this.deletedSessionIds = new Set();
     /** @type {Array<{ts:number, dir:string, text:string}>} */
     this.globalLogs = [];
+    /** @type {Map<string, {taskId:string, resolve:(v:any)=>void, timer:any}>} */
+    this.questionWaiters = new Map();
+    /** @type {Map<string, Set<(reason:string)=>void>>} */
+    this.taskWakeListeners = new Map();
+    /** @type {Set<(info:{taskId:string, reason:string})=>void>} */
+    this.anyWakeListeners = new Set();
 
     this.#loadState();
   }
@@ -80,6 +90,9 @@ export class AgyAcpManager extends EventEmitter {
           mcpWaiting: 0,
           interventionCount: Number(item.interventionCount) || 0,
           lastIntervention: item.lastIntervention || '',
+          parentMessages: Array.isArray(item.parentMessages)
+            ? item.parentMessages.map((m) => (m?.status === 'waiting' ? { ...m, status: 'pending' } : m))
+            : [],
           donePromise: null
         };
         this.tasks.set(restored.id, restored);
@@ -318,10 +331,25 @@ export class AgyAcpManager extends EventEmitter {
       const options = Array.isArray(params.options) ? params.options : [];
       const taskId = this.sessionToTask.get(params.sessionId);
       const task = taskId ? this.tasks.get(taskId) : null;
-      const shouldAutoApprove = task?.mode === 'auto';
-
       const tc = params.toolCall || {};
       const title = tc.title || tc.name || tc.kind || '权限请求';
+      const rawObj =
+        tc.rawInput && typeof tc.rawInput === 'object'
+          ? tc.rawInput
+          : typeof tc.rawInput === 'string'
+            ? (() => {
+                try {
+                  return JSON.parse(tc.rawInput);
+                } catch {
+                  return null;
+                }
+              })()
+            : null;
+      const isInternalParentBridgeTool =
+        rawObj?.ServerName === 'parent_bridge' &&
+        (rawObj?.ToolName === 'notify_parent' || rawObj?.ToolName === 'withdraw_question');
+      const shouldAutoApprove = task?.mode === 'auto' || isInternalParentBridgeTool;
+
       const rawInputStr = tc.rawInput
         ? typeof tc.rawInput === 'string'
           ? tc.rawInput
@@ -332,10 +360,12 @@ export class AgyAcpManager extends EventEmitter {
       if (shouldAutoApprove) {
         const chosen = options.find((o) => o.kind === 'allow_once' || o.kind === 'allow_always') || options[0];
         if (task) {
-          const turn = this.#currentTurn(task);
           const decision = chosen?.name || chosen?.optionId || 'auto';
-          turn.permissions.push({ title, decision, ts: Date.now() });
-          this.#pushTaskLog(task, 'perm', `${title} -> ${decision}`);
+          if (!isInternalParentBridgeTool) {
+            const turn = this.#currentTurn(task);
+            turn.permissions.push({ title, decision, ts: Date.now() });
+          }
+          this.#pushTaskLog(task, 'perm', `${title} -> ${isInternalParentBridgeTool ? 'auto(parent_bridge)' : decision}`);
           task.updatedAt = Date.now();
           this.#emitChange(task);
         }
@@ -543,6 +573,203 @@ export class AgyAcpManager extends EventEmitter {
     this.emit('task', this.serializeTask(task));
   }
 
+  #buildTaskMcpServers(taskId, source) {
+    if (!this.brokerPort || !taskId || source !== 'mcp') return [];
+    return [
+      {
+        name: 'parent_bridge',
+        command: process.execPath,
+        args: [PARENT_BRIDGE_MCP],
+        env: [
+          { name: 'AGY_BRIDGE_BROKER_PORT', value: String(this.brokerPort) },
+          { name: 'AGY_BRIDGE_TASK_ID', value: String(taskId) }
+        ]
+      }
+    ];
+  }
+
+  #notifyWaiters(taskId, reason = 'update') {
+    const perTask = this.taskWakeListeners.get(taskId);
+    if (perTask) {
+      for (const fn of [...perTask]) {
+        try {
+          fn(reason);
+        } catch {}
+      }
+    }
+    for (const fn of [...this.anyWakeListeners]) {
+      try {
+        fn({ taskId, reason });
+      } catch {}
+    }
+  }
+
+  #waitForTaskWake(taskId, ms) {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (reason) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        const set = this.taskWakeListeners.get(taskId);
+        if (set) {
+          set.delete(onWake);
+          if (set.size === 0) this.taskWakeListeners.delete(taskId);
+        }
+        resolve(reason);
+      };
+      const onWake = (reason) => finish(reason);
+      let set = this.taskWakeListeners.get(taskId);
+      if (!set) {
+        set = new Set();
+        this.taskWakeListeners.set(taskId, set);
+      }
+      set.add(onWake);
+      const timer = setTimeout(() => finish('timeout'), Math.max(25, ms));
+    });
+  }
+
+  #clearTaskWaiters(taskId, reason = 'cancelled') {
+    const task = this.tasks.get(taskId);
+    for (const [msgId, waiter] of [...this.questionWaiters.entries()]) {
+      if (waiter.taskId !== taskId) continue;
+      clearTimeout(waiter.timer);
+      this.questionWaiters.delete(msgId);
+      if (task && Array.isArray(task.parentMessages)) {
+        const entry = task.parentMessages.find((m) => m.id === msgId);
+        if (entry && entry.status === 'waiting') {
+          entry.status = reason === 'done' ? 'pending' : 'withdrawn';
+          if (entry.status === 'withdrawn') entry.withdrawnAt = Date.now();
+        }
+      }
+      try {
+        waiter.resolve({ ok: false, msgId, replied: false, reason });
+      } catch {}
+    }
+  }
+
+  getPendingQuestion(task) {
+    const list = Array.isArray(task?.parentMessages) ? task.parentMessages : [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      const m = list[i];
+      if (m && (m.status === 'waiting' || m.status === 'pending')) return m;
+    }
+    return null;
+  }
+
+  #markPendingQuestionsAnswered(task, replyText) {
+    if (!Array.isArray(task?.parentMessages)) return 0;
+    let count = 0;
+    const now = Date.now();
+    for (const m of task.parentMessages) {
+      if (m && m.status === 'pending') {
+        m.status = 'answered';
+        m.reply = replyText;
+        m.answeredAt = now;
+        count++;
+      }
+    }
+    return count;
+  }
+
+  async postChildMessage(taskId, { message, needReply = false, timeoutMs = 90000 } = {}) {
+    const task = this.tasks.get(taskId);
+    if (!task) throw new Error(`Unknown task: ${taskId}`);
+    const text = String(message || '').trim();
+    if (!text) throw new Error('message is required');
+
+    if (!Array.isArray(task.parentMessages)) task.parentMessages = [];
+    const now = Date.now();
+    const entry = {
+      id: `msg-${crypto.randomBytes(3).toString('hex')}`,
+      turn: task.timeline?.length || 1,
+      message: text.slice(0, 4000),
+      needReply: Boolean(needReply),
+      status: needReply ? 'waiting' : 'sent',
+      reply: null,
+      createdAt: now,
+      answeredAt: null,
+      withdrawnAt: null
+    };
+    task.parentMessages.push(entry);
+    if (task.parentMessages.length > 50) {
+      task.parentMessages.splice(0, task.parentMessages.length - 50);
+    }
+
+    this.#pushTaskLog(task, needReply ? 'child-ask' : 'child-msg', text.slice(0, 240));
+    if (needReply) {
+      task.lastSummary = '等待父代理回复…';
+    }
+    task.updatedAt = now;
+    this.#emitChange(task);
+
+    if (!needReply) {
+      return { ok: true, msgId: entry.id, delivered: true };
+    }
+
+    const waitMs = Math.min(90000, Math.max(5000, Number(timeoutMs) || 90000));
+    const resultPromise = new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.questionWaiters.delete(entry.id);
+        if (entry.status === 'waiting') {
+          entry.status = 'pending';
+          task.updatedAt = Date.now();
+          if (task.lastSummary === '等待父代理回复…') {
+            task.lastSummary = '等待父代理处理挂起提问…';
+          }
+          this.#pushTaskLog(task, 'child-ask-timeout', `${entry.id} waited ${Math.round(waitMs / 1000)}s`);
+          this.#emitChange(task);
+        }
+        resolve({
+          ok: true,
+          msgId: entry.id,
+          replied: false,
+          timedOut: true,
+          stillPending: true,
+          hint:
+            'Parent did not reply within the wait window. The question remains queued and will be surfaced when the parent next checks in. Continue independent work if possible, or call withdraw_question({ msgId }) if you no longer need a reply.'
+        });
+      }, waitMs);
+      this.questionWaiters.set(entry.id, { taskId, resolve, timer });
+    });
+
+    this.#notifyWaiters(taskId, 'question');
+    return resultPromise;
+  }
+
+  withdrawChildQuestion(taskId, msgId) {
+    const task = this.tasks.get(taskId);
+    if (!task) throw new Error(`Unknown task: ${taskId}`);
+    const list = Array.isArray(task.parentMessages) ? task.parentMessages : [];
+    const entry = list.find((m) => m.id === msgId);
+    if (!entry) throw new Error(`Unknown message: ${msgId}`);
+
+    const waiter = this.questionWaiters.get(msgId);
+    if (waiter) {
+      clearTimeout(waiter.timer);
+      this.questionWaiters.delete(msgId);
+    }
+
+    if (entry.status === 'waiting' || entry.status === 'pending') {
+      entry.status = 'withdrawn';
+      entry.withdrawnAt = Date.now();
+      task.updatedAt = Date.now();
+      if (task.lastSummary === '等待父代理回复…' || task.lastSummary === '等待父代理处理挂起提问…') {
+        task.lastSummary = '已撤回向父代理的提问，继续执行…';
+      }
+      this.#pushTaskLog(task, 'child-withdraw', msgId);
+      this.#emitChange(task);
+    }
+
+    if (waiter) {
+      try {
+        waiter.resolve({ ok: true, msgId, replied: false, withdrawn: true });
+      } catch {}
+    }
+
+    return { ok: true, msgId, withdrawn: entry.status === 'withdrawn', status: entry.status };
+  }
+
   serializeTask(task) {
     return {
       id: task.id,
@@ -562,6 +789,8 @@ export class AgyAcpManager extends EventEmitter {
       interventionCount: Number(task.interventionCount) || 0,
       lastIntervention: task.lastIntervention || '',
       pendingPermission: task.pendingPermission || null,
+      pendingQuestion: this.getPendingQuestion(task),
+      parentMessages: (task.parentMessages || []).slice(-20),
       startedAt: task.startedAt,
       updatedAt: task.updatedAt,
       finishedAt: task.finishedAt,
@@ -791,6 +1020,7 @@ export class AgyAcpManager extends EventEmitter {
   async closeTask(taskId) {
     const task = this.tasks.get(taskId);
     if (!task) throw new Error(`Unknown task: ${taskId}`);
+    this.#clearTaskWaiters(taskId, 'closed');
     if (task.status === 'running') await this.cancelTask(taskId);
     try {
       await this.#request('session/close', { sessionId: task.sessionId }, task);
@@ -821,7 +1051,11 @@ export class AgyAcpManager extends EventEmitter {
     await this.ensureReady();
 
     if (task.needsLoad) {
-      await this.#request('session/load', { sessionId: task.sessionId, cwd: task.cwd || this.defaultCwd, mcpServers: [] }, task).catch(() => {});
+      await this.#request(
+        'session/load',
+        { sessionId: task.sessionId, cwd: task.cwd || this.defaultCwd, mcpServers: this.#buildTaskMcpServers(task.id, task.source) },
+        task
+      ).catch(() => {});
       task.needsLoad = false;
     }
 
@@ -874,21 +1108,29 @@ export class AgyAcpManager extends EventEmitter {
     if (task && task.status === 'running') throw new Error(`Task ${task.id} is already running`);
 
     const workdir = cwd || task?.cwd || this.defaultCwd;
+    const effectiveSource = task?.source || source;
+    const pendingTaskId = task ? task.id : `agy-${crypto.randomBytes(4).toString('hex')}`;
+    const taskMcpServers = this.#buildTaskMcpServers(pendingTaskId, effectiveSource);
     let activeSessionId = sessionId || task?.sessionId || null;
 
     if (!activeSessionId) {
-      const newParams = { cwd: workdir, mcpServers: [] };
+      const newParams = { cwd: workdir, mcpServers: taskMcpServers };
       if (Array.isArray(additionalDirectories) && additionalDirectories.length > 0) {
         newParams.additionalDirectories = additionalDirectories;
       }
-      if (systemPromptAppend) {
-        newParams._meta = { antigravity: { systemPrompt: { append: String(systemPromptAppend) } } };
-      }
+      const progressDirective =
+        'During this task, communicate brief visible progress updates in the user-facing response alongside tool calls. Before the first substantial tool action, write one concise sentence explaining the immediate next action and its purpose. After a meaningful finding, change of direction, or a few execution steps, write one or two concise sentences stating the result and next action. These are intermediate updates, not final answers: continue executing the task after each update. Do not narrate every command. Do not put updates only in private thinking or tool summaries. Use the user language. Never invent progress or expose private reasoning.';
+      const parentBridgeDirective =
+        taskMcpServers.length > 0
+          ? 'Parent collaboration channel: You have MCP tools `notify_parent` and `withdraw_question` to communicate directly with the parent Codex agent. Use `notify_parent({ message })` sparingly for high-value discoveries or blockers (never for routine progress). Use `notify_parent({ message, needReply: true })` only when you genuinely need a decision or clarification from the parent (it waits up to 90s; if it times out, the question stays queued for the parent\'s next check so you may continue independent work, or call `withdraw_question({ msgId })` if you no longer need a reply).'
+          : '';
+      const appendParts = [progressDirective, parentBridgeDirective, systemPromptAppend ? String(systemPromptAppend) : ''].filter(Boolean);
+      newParams._meta = { antigravity: { systemPrompt: { append: appendParts.join('\n\n') } } };
       const created = await this.#request('session/new', newParams);
       activeSessionId = created.sessionId;
       this.#captureSessionMetadata(created);
     } else if (task?.needsLoad) {
-      await this.#request('session/load', { sessionId: activeSessionId, cwd: workdir, mcpServers: [] }, task).catch(() => {});
+      await this.#request('session/load', { sessionId: activeSessionId, cwd: workdir, mcpServers: taskMcpServers }, task).catch(() => {});
       task.needsLoad = false;
     }
 
@@ -901,7 +1143,7 @@ export class AgyAcpManager extends EventEmitter {
       'gemini-4-neon-medium';
 
     if (!task) {
-      const id = `agy-${crypto.randomBytes(4).toString('hex')}`;
+      const id = pendingTaskId;
       task = {
         id,
         sessionId: activeSessionId,
@@ -935,10 +1177,12 @@ export class AgyAcpManager extends EventEmitter {
         mcpWaiting: 0,
         interventionCount: 0,
         lastIntervention: '',
+        parentMessages: [],
         donePromise: null
       };
       this.tasks.set(id, task);
     } else {
+      this.#markPendingQuestionsAnswered(task, prompt.trim());
       task.status = 'running';
       task.prompt = prompt.trim();
       task.updatedAt = now;
@@ -1015,6 +1259,7 @@ export class AgyAcpManager extends EventEmitter {
           }
         }
         if (task.runSeq === mySeq && !task.steering && task.status === 'running') {
+          this.#clearTaskWaiters(task.id, 'done');
           task.status = res?.stopReason === 'cancelled' ? 'cancelled' : 'completed';
           task.finishedAt = turn.finishedAt;
           task.updatedAt = task.finishedAt;
@@ -1022,6 +1267,7 @@ export class AgyAcpManager extends EventEmitter {
             task.lastSummary = tailLine(turn.output) || '已完成';
           }
           this.#emitChange(task);
+          this.#notifyWaiters(task.id, 'done');
         }
         return this.serializeTask(task);
       })
@@ -1029,12 +1275,14 @@ export class AgyAcpManager extends EventEmitter {
         const turn = this.#currentTurn(task);
         turn.finishedAt = Date.now();
         if (task.runSeq === mySeq && !task.steering && task.status === 'running') {
+          this.#clearTaskWaiters(task.id, 'failed');
           task.status = 'failed';
           task.error = err.message;
           task.lastSummary = `出错: ${err.message.slice(0, 80)}`;
           task.finishedAt = turn.finishedAt;
           task.updatedAt = task.finishedAt;
           this.#emitChange(task);
+          this.#notifyWaiters(task.id, 'done');
         }
         return this.serializeTask(task);
       });
@@ -1042,18 +1290,50 @@ export class AgyAcpManager extends EventEmitter {
     return this.serializeTask(task);
   }
 
-  async steerTask(taskId, prompt) {
+  async steerTask(taskId, prompt, { source = 'ui' } = {}) {
     if (!prompt || !String(prompt).trim()) throw new Error('prompt is required');
     const task = this.tasks.get(taskId);
     if (!task) throw new Error(`Unknown task: ${taskId}`);
+    const steerText = String(prompt).trim();
+
     if (task.status !== 'running') {
-      return this.startTask({ taskId, prompt: String(prompt).trim(), source: 'ui' });
+      this.#markPendingQuestionsAnswered(task, steerText);
+      return this.startTask({ taskId, prompt: steerText, source });
     }
 
-    const steerText = String(prompt).trim();
+    // In-place reply: if Gemini is currently blocked inside notify_parent(needReply: true), answer it directly without cancelling the turn
+    const list = Array.isArray(task.parentMessages) ? task.parentMessages : [];
+    const waitingEntry = [...list].reverse().find((m) => m?.status === 'waiting' && this.questionWaiters.has(m.id));
+    if (waitingEntry) {
+      const waiter = this.questionWaiters.get(waitingEntry.id);
+      clearTimeout(waiter.timer);
+      this.questionWaiters.delete(waitingEntry.id);
+      waitingEntry.status = 'answered';
+      waitingEntry.reply = steerText;
+      waitingEntry.answeredAt = Date.now();
+      this.#markPendingQuestionsAnswered(task, steerText);
+      if (source === 'ui') {
+        task.interventionCount = (task.interventionCount || 0) + 1;
+        task.lastIntervention = steerText.slice(0, 200);
+      }
+      task.lastSummary = '已收到父代理回复，继续执行…';
+      task.updatedAt = Date.now();
+      this.#pushTaskLog(task, 'parent-reply', `${waitingEntry.id}: ${steerText.slice(0, 200)}`);
+      this.#emitChange(task);
+      waiter.resolve({ ok: true, msgId: waitingEntry.id, replied: true, reply: steerText });
+      return {
+        ...this.serializeTask(task),
+        repliedInPlace: true,
+        answeredMsgId: waitingEntry.id
+      };
+    }
+
+    this.#markPendingQuestionsAnswered(task, steerText);
     task.steering = true;
-    task.interventionCount = (task.interventionCount || 0) + 1;
-    task.lastIntervention = steerText.slice(0, 200);
+    if (source === 'ui') {
+      task.interventionCount = (task.interventionCount || 0) + 1;
+      task.lastIntervention = steerText.slice(0, 200);
+    }
     task.lastSummary = '插话纠偏中…';
     task.updatedAt = Date.now();
     this.#pushTaskLog(task, 'steer', steerText);
@@ -1112,11 +1392,13 @@ export class AgyAcpManager extends EventEmitter {
           }
         }
         if (task.runSeq === mySeq && !task.steering && task.status === 'running') {
+          this.#clearTaskWaiters(task.id, 'done');
           task.status = res?.stopReason === 'cancelled' ? 'cancelled' : 'completed';
           task.finishedAt = turn.finishedAt;
           task.updatedAt = task.finishedAt;
           task.lastSummary = tailLine(turn.output) || '已完成';
           this.#emitChange(task);
+          this.#notifyWaiters(task.id, 'done');
         }
         return this.serializeTask(task);
       })
@@ -1124,12 +1406,14 @@ export class AgyAcpManager extends EventEmitter {
         const turn = this.#currentTurn(task);
         turn.finishedAt = Date.now();
         if (task.runSeq === mySeq && !task.steering && task.status === 'running') {
+          this.#clearTaskWaiters(task.id, 'failed');
           task.status = 'failed';
           task.error = err.message;
           task.lastSummary = `出错: ${err.message.slice(0, 80)}`;
           task.finishedAt = turn.finishedAt;
           task.updatedAt = task.finishedAt;
           this.#emitChange(task);
+          this.#notifyWaiters(task.id, 'done');
         }
         return this.serializeTask(task);
       });
@@ -1140,7 +1424,9 @@ export class AgyAcpManager extends EventEmitter {
   async waitTask(taskId, timeoutMs = 120000) {
     const task = this.tasks.get(taskId);
     if (!task) throw new Error(`Unknown task: ${taskId}`);
-    if (task.status !== 'running' && !task.steering) return this.serializeTask(task);
+    if ((task.status !== 'running' && !task.steering) || this.getPendingQuestion(task)) {
+      return this.serializeTask(task);
+    }
 
     task.mcpWaiting = (task.mcpWaiting || 0) + 1;
     this.#emitChange(task);
@@ -1148,6 +1434,7 @@ export class AgyAcpManager extends EventEmitter {
     let deadline = Date.now() + timeoutMs;
     try {
       while ((task.status === 'running' || task.steering) && Date.now() < deadline) {
+        if (this.getPendingQuestion(task)) break;
         if ((task.interventionCount || 0) > seenInterventions) {
           seenInterventions = task.interventionCount || 0;
           deadline = Date.now() + timeoutMs;
@@ -1156,17 +1443,88 @@ export class AgyAcpManager extends EventEmitter {
           deadline = Date.now() + timeoutMs;
         }
         const remaining = Math.max(50, deadline - Date.now());
-        const current = task.donePromise;
-        if (current) {
-          await Promise.race([current.catch(() => {}), new Promise((r) => setTimeout(r, Math.min(remaining, 1500)))]);
-        } else {
-          await new Promise((r) => setTimeout(r, Math.min(remaining, 150)));
-        }
+        await this.#waitForTaskWake(taskId, Math.min(remaining, 1500));
       }
       return this.serializeTask(task);
     } finally {
       task.mcpWaiting = Math.max(0, (task.mcpWaiting || 1) - 1);
       this.#emitChange(task);
+    }
+  }
+
+  async waitAnyTasks(taskIds = null, timeoutMs = 120000) {
+    const requested = Array.isArray(taskIds) ? taskIds.map((x) => String(x || '').trim()).filter(Boolean) : [];
+    let targets = [];
+    if (requested.length > 0) {
+      targets = requested.map((id) => this.tasks.get(id)).filter(Boolean);
+      if (targets.length === 0) throw new Error(`No matching tasks found: ${requested.join(', ')}`);
+    } else {
+      targets = [...this.tasks.values()].filter((t) => t.status === 'running' || Boolean(this.getPendingQuestion(t)));
+    }
+    if (targets.length === 0) {
+      return { wokenBy: 'none', tasks: [] };
+    }
+
+    const targetIds = new Set(targets.map((t) => t.id));
+    const findReady = () =>
+      targets.filter((t) => (!t.steering && t.status !== 'running') || Boolean(this.getPendingQuestion(t)));
+
+    let ready = findReady();
+    if (ready.length > 0) {
+      const hasQuestion = ready.some((t) => Boolean(this.getPendingQuestion(t)));
+      return {
+        wokenBy: hasQuestion ? 'question' : 'completed',
+        tasks: ready.map((t) => this.serializeTask(t))
+      };
+    }
+
+    const runningTargets = targets.filter((t) => t.status === 'running' || t.steering);
+    for (const t of runningTargets) {
+      t.mcpWaiting = (t.mcpWaiting || 0) + 1;
+      this.#emitChange(t);
+    }
+
+    const waitMs = Math.min(180000, Math.max(5000, Number(timeoutMs) || 120000));
+    let deadline = Date.now() + waitMs;
+    try {
+      while (Date.now() < deadline) {
+        ready = findReady();
+        if (ready.length > 0) {
+          const hasQuestion = ready.some((t) => Boolean(this.getPendingQuestion(t)));
+          return {
+            wokenBy: hasQuestion ? 'question' : 'completed',
+            tasks: ready.map((t) => this.serializeTask(t))
+          };
+        }
+        if (runningTargets.some((t) => t.pendingPermission)) {
+          deadline = Date.now() + waitMs;
+        }
+        const remaining = Math.max(50, deadline - Date.now());
+        await new Promise((resolve) => {
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            this.anyWakeListeners.delete(onWake);
+            resolve();
+          };
+          const onWake = ({ taskId }) => {
+            if (targetIds.has(taskId)) finish();
+          };
+          this.anyWakeListeners.add(onWake);
+          const timer = setTimeout(finish, Math.min(remaining, 1500));
+        });
+      }
+      return {
+        wokenBy: 'timeout',
+        tasks: targets.map((t) => this.serializeTask(t))
+      };
+    } finally {
+      for (const t of runningTargets) {
+        t.mcpWaiting = Math.max(0, (t.mcpWaiting || 1) - 1);
+        this.#emitChange(t);
+      }
     }
   }
 
@@ -1202,6 +1560,7 @@ export class AgyAcpManager extends EventEmitter {
   async cancelTask(taskId) {
     const task = this.tasks.get(taskId);
     if (!task) throw new Error(`Unknown task: ${taskId}`);
+    this.#clearTaskWaiters(taskId, 'cancelled');
     if (task.pendingPermission) {
       try {
         this.resolvePermission(task.pendingPermission.id, null);
@@ -1216,6 +1575,7 @@ export class AgyAcpManager extends EventEmitter {
     task.finishedAt = Date.now();
     task.updatedAt = task.finishedAt;
     this.#emitChange(task);
+    this.#notifyWaiters(taskId, 'done');
     return this.serializeTask(task);
   }
 

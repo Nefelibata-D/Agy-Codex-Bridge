@@ -200,3 +200,26 @@ export function findCodexDesktopExecutable() {
   }
   return null;
 }
+
+export function findCodexNotificationSound() {
+  const exe = findCodexDesktopExecutable();
+  if (!exe) return null;
+  const resourceDirs = [];
+  if (exe.kind === 'mac-app' && exe.appBundle) {
+    resourceDirs.push(path.join(exe.appBundle, 'Contents', 'Resources'));
+  } else if (exe.path) {
+    const dir = path.dirname(exe.path);
+    resourceDirs.push(path.join(dir, 'resources'), dir);
+  }
+  for (const dir of resourceDirs) {
+    for (const name of ['codex-notification.wav', 'codex-classic.wav']) {
+      const candidate = path.join(dir, name);
+      try {
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+          return candidate;
+        }
+      } catch {}
+    }
+  }
+  return null;
+}

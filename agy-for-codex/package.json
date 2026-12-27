@@ -1,6 +1,6 @@
 {
   "name": "agy-for-codex",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "description": "Cross-platform Gemini (Antigravity ACP) subagent bridge & native-integrated UI for OpenAI Codex Desktop.",
   "license": "MIT",
   "repository": {
@@ -28,6 +28,7 @@
     "scripts/launch-codex.vbs",
     "scripts/launcher.mjs",
     "scripts/mcp-server.mjs",
+    "scripts/parent-bridge-mcp.mjs",
     "scripts/paths.mjs",
     "scripts/setup.mjs",
     "scripts/updater.mjs",
