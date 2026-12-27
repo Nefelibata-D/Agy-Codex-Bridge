@@ -22,7 +22,6 @@ Every GitHub Release MUST follow the **exact fixed bilingual (中文 + English) 
 ```markdown
 ## 中文
 
-### 亮点概述
 用 1 句话清晰概括本版本的核心改动。
 
 ### `agy-for-codex`（Codex → Gemini）
@@ -35,7 +34,6 @@ Every GitHub Release MUST follow the **exact fixed bilingual (中文 + English) 
 
 ## English
 
-### Highlights
 One concise sentence summarizing the key changes in this release.
 
 ### `agy-for-codex` (Codex → Gemini)
