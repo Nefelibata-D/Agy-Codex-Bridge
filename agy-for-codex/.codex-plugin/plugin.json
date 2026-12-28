@@ -20,8 +20,8 @@
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "Antigravity (Gemini)",
-    "shortDescription": "Delegate tasks to local Gemini subagents with native Codex UI",
-    "longDescription": "Run local Google Antigravity (Gemini) subagents directly from Codex with live streaming progress, bidirectional Q&A, active permission review, mid-flight steering, and automatic desktop CDP launcher setup.",
+    "shortDescription": "Local Gemini subagents with native Codex UI",
+    "longDescription": "Delegate coding tasks, architecture reviews, second-opinion audits, and parallel investigations from Codex directly to local Google Antigravity (Gemini) subagents.\n\nHighlights:\n• Native-integrated Codex UI: Live streaming progress, collapsible tool groups, file diff inspection, and distinct subagent avatars embedded via local CDP.\n• Bidirectional Q&A & mid-flight steering: Gemini can ask Codex clarifying questions in-place without interrupting its turn, and you or Codex can redirect running tasks anytime.\n• Proactive permission review: Codex can inspect and approve/deny safe in-scope tool requests via `agy_permission`, or leave high-risk actions waiting for your approval card.\n• Automatic desktop CDP shortcut: On first load, the plugin starts the local broker and creates the `ChatGPT (cdp)` / `Codex (Gemini)` launcher shortcut automatically (relaunch once via that shortcut to attach the native sidebar UI).\n\nRequirement: Standalone Antigravity CLI (`agy`) installed and signed in locally.",
     "developerName": "Agy-Codex-Bridge",
     "category": "Developer Tools",
     "capabilities": [
@@ -31,7 +31,9 @@
     ],
     "websiteURL": "https://github.com/Nefelibata-D/Agy-Codex-Bridge",
     "defaultPrompt": [
-      "Ask Gemini to review my current changes in plan mode"
+      "Ask Gemini to review my current git diff in plan mode",
+      "Delegate a second-opinion architecture audit of this module to Gemini",
+      "Run two Gemini subagents in parallel to inspect frontend and backend issues"
     ],
     "brandColor": "#38BDF8",
     "logo": "./assets/logo.svg",
