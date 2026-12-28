@@ -658,6 +658,11 @@
     return hasCustomizeTitle || hasDoneBtn;
   }
 
+  function launcherCardState(card) {
+    return isVisible(card) && card.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+      ? 'visible' : 'missing';
+  }
+
   function injectLauncherCard() {
     // Never leave or inject our card inside Codex's "自定义 / Customize" editor view
     const existing = document.getElementById(CARD_ID);
@@ -666,7 +671,7 @@
       if (isCustomizeViewInPanel(existingPanel) || !isVisible(existing.parentElement)) {
         existing.remove();
       } else {
-        return;
+        return launcherCardState(existing);
       }
     }
 
@@ -679,7 +684,7 @@
         el.getBoundingClientRect().x > window.innerWidth * 0.35
     );
     const panel = openHeading?.closest('[id^="app-shell-tab-panel-"]') || findNativeRightTabPanel();
-    if (!panel || isCustomizeViewInPanel(panel)) return;
+    if (!panel || isCustomizeViewInPanel(panel)) return 'waiting';
 
     // Find any visible native launcher card inside the "打开 / Open" section (works even when "终端" is unchecked!)
     let searchScope = openHeading?.parentElement || panel;
@@ -701,7 +706,7 @@
     }
 
     const grid = templateBtn?.parentElement;
-    if (!grid || grid.querySelector(`#${CARD_ID}`)) return;
+    if (!grid) return openHeading || panel.dataset.tabId?.startsWith('workspace-new-tab:') ? 'missing' : 'waiting';
 
     // Clone the exact native launcher card so classes, hover, spacing, and typography stay 100% native
     const card = templateBtn.cloneNode(true);
@@ -731,6 +736,7 @@
       mountIntoPanel(targetPanel);
     });
     grid.appendChild(card);
+    return launcherCardState(card);
   }
 
   function injectSummarySection() {
@@ -760,8 +766,13 @@
     }
   }
 
+  let launcherState;
   function ensureMounted() {
-    injectLauncherCard();
+    const state = injectLauncherCard();
+    if (state !== launcherState) {
+      launcherState = state;
+      window.__agyEmbedAction(JSON.stringify({ path: '/sidebar/launcher', method: 'POST', body: { state } }));
+    }
     injectSummarySection();
 
     // Running status bar above composer stack (always placed above any native status/reconnect banners)
@@ -1487,7 +1498,9 @@
     ensureMounted();
     scheduleConvProbe();
   });
-  domObs.observe(document.body, { childList: true, subtree: true });
+  domObs.observe(document.body, {
+    childList: true, subtree: true, attributeFilter: ['hidden', 'aria-hidden', 'data-state']
+  });
 
   window.__agyEmbedSync = (snapshot) => {
     if (!snapshot) return;

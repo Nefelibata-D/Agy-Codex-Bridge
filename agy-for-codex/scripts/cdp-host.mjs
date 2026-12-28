@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AgyAcpManager } from './agy-acp.mjs';
+import { mainDocument, connectMainWindow } from './cdp-target.mjs';
 import { brokerIdentity, busyManager, createHandoffKey, handoffStatus } from './broker-lifecycle.mjs';
 import { findCodexNotificationSound, getBrokerLogFile } from './paths.mjs';
 
@@ -169,8 +170,9 @@ function buildSnapshot() {
 
 /** @type {WebSocket | null} */
 let cdpWs = null;
-let cdpTargetId = null;
-let documentScriptId;
+let discovering = false;
+let cdpReachable = null;
+let launcherState = 'unknown';
 let sidebarInjected = false;
 let cdpMsgId = 1;
 const cdpPending = new Map();
@@ -222,7 +224,7 @@ function cdpCall(method, params = {}) {
 }
 
 async function pushSummaryToPage() {
-  if (!cdpWs || cdpWs.readyState !== WebSocket.OPEN) return;
+  if (!sidebarInjected || !cdpWs || cdpWs.readyState !== WebSocket.OPEN) return;
   const payload = JSON.stringify(buildSnapshot());
   await cdpCall('Runtime.evaluate', {
     expression: `window.__agyEmbedSync && window.__agyEmbedSync(${payload});`,
@@ -231,6 +233,9 @@ async function pushSummaryToPage() {
 }
 
 async function injectEmbedShell() {
+  const ws = cdpWs;
+  sidebarInjected = false;
+  launcherState = 'unknown';
   const missing = missingUiFiles();
   if (missing.length) throw new Error(`Missing or empty sidebar files: ${missing.join(', ')}`);
   const uiCss = fs.readFileSync(UI_CSS, 'utf8');
@@ -239,27 +244,24 @@ async function injectEmbedShell() {
   const bundle = `window.__AGY_UI_CSS__ = ${JSON.stringify(uiCss)};\n${uiJs}\n${embedJs}`;
 
   await cdpCall('Runtime.enable');
-  await cdpCall('Page.enable');
+  if (ws !== cdpWs) return;
   await cdpCall('Runtime.addBinding', { name: '__agyEmbedAction' });
-  if (documentScriptId) {
-    await cdpCall('Page.removeScriptToEvaluateOnNewDocument', { identifier: documentScriptId });
-  }
-  const source = `if (window === window.top) window.addEventListener('DOMContentLoaded', () => {\n${bundle}\n}, { once: true });`;
-  documentScriptId = (await cdpCall('Page.addScriptToEvaluateOnNewDocument', { source })).identifier;
-  sidebarInjected = false;
+  if (ws !== cdpWs) return;
+  // Bind to this document only. A navigation must pass discovery again.
   const mounted = await cdpCall('Runtime.evaluate', {
-    expression: `(async () => {
-      if (document.readyState === 'loading') await new Promise(done => window.addEventListener('DOMContentLoaded', done, { once: true }));
+    expression: `(() => {
+      if (!(${mainDocument})) return false;
       ${bundle}
       return typeof window.__agyEmbedSync === 'function';
-    })()`, awaitPromise: true, returnByValue: true
+    })()`, returnByValue: true
   });
+  if (ws !== cdpWs) return;
   if (mounted.exceptionDetails || mounted.result?.value !== true) {
     throw new Error(mounted.exceptionDetails?.exception?.description || 'Sidebar injection failed');
   }
   sidebarInjected = true;
   await pushSummaryToPage();
-  console.log(`[cdp-host] Mounted Light-DOM native-token React UI into Codex Desktop (target=${cdpTargetId})`);
+  console.log('[cdp-host] Loaded sidebar script in the Codex main window');
 }
 
 function openExternalTarget(target) {
@@ -362,6 +364,10 @@ async function handleEmbedAction(raw) {
   try {
     const url = new URL(apiPath, 'http://127.0.0.1');
     const p = url.pathname;
+    if (method === 'POST' && p === '/sidebar/launcher') {
+      if (['waiting', 'visible', 'missing'].includes(body.state)) launcherState = body.state;
+      return;
+    }
     if (method === 'POST' && p === '/sidebar/draft') {
       hasDraft = body.hasDraft === true;
       return;
@@ -447,27 +453,25 @@ async function handleEmbedAction(raw) {
 }
 
 async function tryConnectCdp() {
-  if (cdpWs && (cdpWs.readyState === WebSocket.OPEN || cdpWs.readyState === WebSocket.CONNECTING)) return;
-  let pages;
+  if (draining || discovering || cdpWs) return;
+  discovering = true;
+  let ws;
   try {
     const res = await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`, { signal: AbortSignal.timeout(1500) });
-    if (!res.ok) return;
-    pages = await res.json();
+    const pages = res.ok ? await res.json() : null;
+    cdpReachable = Array.isArray(pages);
+    if (!cdpReachable) return;
+    ws = await connectMainWindow(pages);
+    if (!ws) return;
+    if (draining) return ws.close();
   } catch {
+    cdpReachable = false;
     return;
+  } finally {
+    discovering = false;
   }
-  const page =
-    pages.find((p) => p.type === 'page' && typeof p.url === 'string' && p.url.startsWith('app://')) ||
-    pages.find((p) => p.type === 'page' && p.webSocketDebuggerUrl);
-  if (!page?.webSocketDebuggerUrl) return;
-
-  cdpTargetId = page.id;
-  const ws = new WebSocket(page.webSocketDebuggerUrl);
   cdpWs = ws;
 
-  ws.addEventListener('open', () => {
-    injectEmbedShell().catch((err) => console.error('[cdp-host] Inject failed:', err.message));
-  });
   ws.addEventListener('message', (ev) => {
     let data;
     try {
@@ -484,7 +488,10 @@ async function tryConnectCdp() {
       }
       return;
     }
-    if (data.method === 'Runtime.executionContextsCleared') hasDraft = false;
+    if (data.method === 'Runtime.executionContextsCleared') {
+      ws.close();
+      return;
+    }
     if (data.method === 'Runtime.bindingCalled' && data.params?.name === '__agyEmbedAction') {
       if (draining) return;
       inFlight++;
@@ -492,17 +499,21 @@ async function tryConnectCdp() {
     }
   });
   ws.addEventListener('close', () => {
-    if (cdpWs === ws) {
-      cdpWs = null;
-      cdpTargetId = null;
-      documentScriptId = undefined;
-      sidebarInjected = false;
-      hasDraft = false;
-    }
+    if (cdpWs !== ws) return;
+    cdpWs = null;
+    cdpReachable = null;
+    launcherState = 'unknown';
+    sidebarInjected = false;
+    hasDraft = false;
+    activeConversation = { id: null, title: '', cwd: '', project: '' };
     for (const { reject } of cdpPending.values()) reject(new Error('CDP closed'));
     cdpPending.clear();
   });
-  ws.addEventListener('error', () => {});
+  ws.addEventListener('error', () => ws.close());
+  injectEmbedShell().catch((err) => {
+    console.error('[cdp-host] Inject failed:', err.message);
+    ws.close();
+  });
 }
 
 manager.on('task', () => {
@@ -633,8 +644,11 @@ const server = http.createServer(async (req, res) => {
         busy: busy(),
         hasDraft,
         strictPermissions: true,
+        cdpReachable,
         cdpConnected: Boolean(cdpWs && cdpWs.readyState === WebSocket.OPEN),
+        cdpTargetRole: cdpWs?.readyState === WebSocket.OPEN ? 'main' : null,
         sidebarInjected,
+        launcherState,
         cdpPort: CDP_PORT,
         agentInfo: manager.agentInfo,
         taskCount: manager.tasks.size,

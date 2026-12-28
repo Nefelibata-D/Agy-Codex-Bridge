@@ -65,6 +65,33 @@ test('missing health fields do not imply a disconnected sidebar or a verified br
   assert.ok(!diagnostics.issues.some((message) => message.includes('disconnected')));
 });
 
+test('waiting for a Codex main window is distinct from a disconnected debugging port', (t) => {
+  const options = isolated(t);
+  options.env.TEST_BROKER_HEALTH = JSON.stringify({
+    ok: true, service: 'agy-for-codex', version: manifest.version, protocol: 1, strictPermissions: true,
+    cdpReachable: true, cdpConnected: false, sidebarInjected: false
+  });
+  const { diagnostics } = diagnose(options);
+  assert.equal(diagnostics.cdpReachable, true);
+  assert.equal(diagnostics.cdpTargetRole, null);
+  assert.ok(diagnostics.issues.some((issue) => issue.includes('main window')));
+  assert.ok(!diagnostics.issues.some((issue) => issue.includes('disconnected')));
+});
+
+test('an injected script only reports a missing card when the launcher panel is open', (t) => {
+  const options = isolated(t);
+  for (const launcherState of ['waiting', 'visible', 'missing']) {
+    options.env.TEST_BROKER_HEALTH = JSON.stringify({
+      ok: true, service: 'agy-for-codex', version: manifest.version, protocol: 1, strictPermissions: true,
+      cdpConnected: true, cdpTargetRole: 'main', sidebarInjected: true, launcherState
+    });
+    const { diagnostics } = diagnose(options);
+    assert.equal(diagnostics.cdpTargetRole, 'main');
+    assert.equal(diagnostics.launcherState, launcherState);
+    assert.equal(diagnostics.issues.some((issue) => issue.includes('Gemini card')), launcherState === 'missing');
+  }
+});
+
 test('only explicit opt-in launches the shortcut-only helper', (t) => {
   assert.deepEqual(diagnose(isolated(t, '0')).spawned, []);
   const enabled = diagnose(isolated(t, '1'));

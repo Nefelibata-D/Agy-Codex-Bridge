@@ -12,6 +12,25 @@ AgyAcpManager.prototype.warmupMetadata = async function () { manager = this; };
 let handler;
 let socket;
 let listening = false;
+let reconnect;
+globalThis.setInterval = (fn, ms) => {
+  if (ms === 2500) reconnect = fn;
+};
+const target = (id, url, main = false, focused = false) => ({
+  type: 'page', id, url, webSocketDebuggerUrl: 'ws://fixture/' + id, main, focused
+});
+const main = target('main', 'app://-/index.html?restoreLastRoute=1#thread', true);
+const overlay = target('overlay', 'app://-/index.html?initialRoute=%2Favatar-overlay');
+const other = target('other', 'https://example.invalid/');
+const excluded = [
+  overlay, other,
+  target('hash', 'app://-/index.html#initialRoute=%2Favatar-overlay', true),
+  { ...main, type: 'webview' }, { ...main, type: 'shared_worker' },
+  { ...main, webSocketDebuggerUrl: '' }, { ...main, url: 'malformed' }
+];
+const second = target('second', 'app://-/index.html', true, true);
+const loading = target('loading', 'app://-/index.html');
+let targets = excluded;
 http.createServer = (fn) => {
   handler = fn;
   return Object.assign(new EventEmitter(), {
@@ -21,26 +40,43 @@ http.createServer = (fn) => {
 };
 globalThis.fetch = async (url) => {
   assert.equal(url, 'http://127.0.0.1:9229/json/list');
-  return { ok: true, json: async () => [{ type: 'page', id: 'fixture', url: 'app://test', webSocketDebuggerUrl: 'ws://fixture' }] };
+  return { ok: true, json: async () => targets };
 };
 const calls = [];
+const attached = [];
+const probed = [];
 globalThis.WebSocket = class extends EventTarget {
   static OPEN = 1;
   readyState = 1;
-  constructor() {
+  constructor(url) {
     super();
-    socket = this;
+    this.page = targets.find((t) => t.webSocketDebuggerUrl === url);
+    probed.push(this.page.id);
     queueMicrotask(() => this.dispatchEvent(new Event('open')));
   }
   send(message) {
     const { id, method, params } = JSON.parse(message);
     calls.push(method);
-    if (params.expression) new Script(params.expression);
-    if (params.source) new Script(params.source);
-    const result = method === 'Runtime.evaluate' ? { result: { value: true } } : { identifier: 'script-1' };
+    const script = params.expression && new Script(params.expression);
+    let result = {};
+    if (id === 0) {
+      const window = {};
+      window.top = window;
+      const document = {
+        querySelector: (selector) => selector === '[data-app-shell-main-surface]' && this.page.main,
+        hasFocus: () => this.page.focused
+      };
+      const value = script.runInNewContext({ document, window, location: { href: this.page.url }, URL, URLSearchParams });
+      result = { result: { value } };
+    } else if (method === 'Runtime.addBinding') {
+      socket = this;
+      attached.push(this.page.id);
+    } else if (method === 'Runtime.evaluate') {
+      result = { result: { value: true } };
+    }
     queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ id, result }) })));
   }
-  close() { this.dispatchEvent(new Event('close')); }
+  close() { this.readyState = 3; this.dispatchEvent(new Event('close')); }
 };
 
 async function request(url, data = null, origin) {
@@ -57,6 +93,38 @@ async function request(url, data = null, origin) {
 await import('../../scripts/cdp-host.mjs');
 await new Promise((resolve) => setImmediate(resolve));
 try {
+  async function retry(pages) {
+    targets = pages;
+    await reconnect();
+    await new Promise((resolve) => setImmediate(resolve));
+    return (await request('/health')).body;
+  }
+  assert.deepEqual(probed, []);
+  const waiting = (await request('/health')).body;
+  assert.equal(waiting.cdpReachable, true);
+  assert.equal(waiting.cdpConnected, false);
+  assert.equal(waiting.sidebarInjected, false);
+  assert.equal(waiting.launcherState, 'unknown');
+  assert.equal((await retry([other])).cdpConnected, false);
+  assert.deepEqual(probed, []);
+  assert.equal((await retry([loading, overlay])).cdpConnected, false);
+  assert.deepEqual(attached, []);
+  assert.equal((await retry([main, { ...second, focused: false }])).cdpConnected, false);
+  assert.deepEqual(attached, []);
+  assert.equal((await retry([other, overlay, main])).cdpTargetRole, 'main');
+  assert.deepEqual(attached, ['main']);
+  socket.close();
+  assert.equal((await retry([overlay])).sidebarInjected, false);
+  assert.equal((await retry([overlay, main])).cdpTargetRole, 'main');
+  socket.close();
+  assert.equal((await retry([main, second])).sidebarInjected, true);
+  assert.deepEqual(attached, ['main', 'main', 'second']);
+  socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ method: 'Runtime.executionContextsCleared' }) }));
+  assert.equal((await retry([])).cdpTargetRole, null);
+  assert.equal((await retry([main])).sidebarInjected, true);
+  socket.close();
+  await retry([main, overlay]);
+  assert.deepEqual(attached, ['main', 'main', 'second', 'main', 'main']);
   const info = (await request('/health')).body;
   assert.equal(info.busy, false);
   assert.equal(info.sidebarInjected, true);
@@ -78,21 +146,28 @@ try {
     assert.equal((await request('/update/' + action, {})).status, 404);
   }
   assert.equal((await request('/reload-ui', {})).status, 200);
-  assert.equal(calls.filter((m) => m === 'Page.addScriptToEvaluateOnNewDocument').length, 2);
-  assert.ok(calls.includes('Page.removeScriptToEvaluateOnNewDocument'));
+  assert.equal(attached.length, 6);
+  assert.ok(!calls.includes('Page.addScriptToEvaluateOnNewDocument'));
   assert.ok(!calls.includes('Page.reload'));
   const key = readHandoffKey(18929);
   const handoff = { version: '999.0.0', handoff: 1, key };
   const route = '/broker/handoff';
-  async function draft(hasDraft) {
-    const payload = JSON.stringify({ path: '/sidebar/draft', method: 'POST', body: { hasDraft } });
+  async function sidebarEvent(path, body) {
+    const payload = JSON.stringify({ path, method: 'POST', body });
     const data = JSON.stringify({ method: 'Runtime.bindingCalled', params: { name: '__agyEmbedAction', payload } });
     socket.dispatchEvent(new MessageEvent('message', { data }));
     await new Promise((resolve) => setImmediate(resolve));
   }
-  await draft(true);
+  for (const state of ['waiting', 'missing', 'visible', 'waiting']) {
+    await sidebarEvent('/sidebar/launcher', { state });
+    const health = (await request('/health')).body;
+    assert.equal(health.launcherState, state);
+    assert.equal(health.sidebarInjected, true);
+    assert.ok(!JSON.stringify(health).includes('app://'));
+  }
+  await sidebarEvent('/sidebar/draft', { hasDraft: true });
   assert.equal((await request(route, handoff)).status, 423);
-  await draft(false);
+  await sidebarEvent('/sidebar/draft', { hasDraft: false });
   assert.equal((await request(route, { ...handoff, key: 'wrong' })).status, 403);
   assert.equal((await request(route, handoff, 'https://example.org')).status, 403);
   manager.pendingPermissions.set('pending', {});

@@ -1016,7 +1016,7 @@ index 5216495..af64218 100644
        if (!sends.length) return Promise.resolve();
        let cleanupTimer;
 diff --git a/lib/native-panels.js b/lib/native-panels.js
-index 152b485..a1c87ec 100644
+index 152b485..ecc9137 100644
 --- a/lib/native-panels.js
 +++ b/lib/native-panels.js
 @@ -268,6 +268,8 @@
@@ -1028,7 +1028,16 @@ index 152b485..a1c87ec 100644
        .pt-skel{display:block;border-radius:6px;background:linear-gradient(90deg,color-mix(in srgb,var(--secondary) 78%,transparent) 25%,color-mix(in srgb,var(--foreground) 7%,var(--secondary)) 50%,color-mix(in srgb,var(--secondary) 78%,transparent) 75%);background-size:200% 100%;animation:pt-skel-shimmer 1.6s ease-in-out infinite}
        .pt-skel-pill{border-radius:9999px}
        .pt-skel-ring{width:172px;max-width:100%;aspect-ratio:1;flex:none;background:linear-gradient(90deg,var(--secondary) 25%,color-mix(in srgb,var(--foreground) 7%,var(--secondary)) 50%,var(--secondary) 75%);background-size:200% 100%;mask-image:radial-gradient(circle closest-side,transparent 71%,#000 72% 84%,transparent 85%);animation:pt-skel-shimmer 1.6s ease-in-out infinite}
-@@ -966,15 +968,21 @@
+@@ -619,6 +621,8 @@
+       .pt-acct-icon-btn{width:28px;height:26px;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:6px;background:transparent;color:var(--muted-foreground);cursor:pointer}.pt-acct-icon-btn[aria-pressed=true]{background:var(--secondary);color:var(--foreground)}
+       .pt-acct-autoswitch{display:inline-flex;align-items:center;gap:8px;height:32px;padding:0 10px;border:1px solid var(--border);border-radius:8px;background:var(--card);font-size:12px;white-space:nowrap}
+       .pt-acct-modal-backdrop{position:fixed;inset:0;z-index:9000;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.45);padding:16px;-webkit-app-region:no-drag;app-region:no-drag}
++      dialog.pt-subws-delete{position:fixed;inset:0;margin:auto;width:min(440px,calc(100vw - 32px));max-height:calc(100vh - 32px);padding:0;border:0;border-radius:12px;background:transparent;color:var(--foreground);-webkit-app-region:no-drag;app-region:no-drag}
++      dialog.pt-subws-delete::backdrop{background:rgba(0,0,0,.45);-webkit-app-region:no-drag;app-region:no-drag}
+       .pt-acct-modal-card{width:100%;max-width:440px;padding:20px;border-radius:12px;border:1px solid var(--border);background:var(--background);color:var(--foreground);box-shadow:0 12px 32px rgba(0,0,0,.22);display:flex;flex-direction:column;gap:14px}
+       .pt-acct-warn-box{padding:10px 12px;border-radius:8px;border:1px solid color-mix(in srgb,var(--warning) 45%,var(--border));background:color-mix(in srgb,var(--warning) 12%,transparent);font-size:12px;line-height:1.55;display:flex;align-items:flex-start;gap:8px}
+       .pt-acct-risk-list{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;font-size:12px;line-height:1.55;color:var(--muted-foreground)}
+@@ -966,15 +970,21 @@
        .pt-subws-page[data-mode=docked] .pt-subws-title{font-size:13px}
        .pt-subws-body{display:flex;flex:1;min-width:0;min-height:0;overflow:hidden}
        .pt-subws-main{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0;overflow:hidden}
@@ -1054,7 +1063,7 @@ index 152b485..a1c87ec 100644
        .pt-ext-prompt-clamped{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
        .pt-ext-prompt-toggle{display:inline-flex;align-items:center;gap:3px;margin-top:5px;padding:0;border:0;background:transparent;color:color-mix(in srgb,var(--foreground) 68%,transparent);font:inherit;font-size:11.5px;font-weight:var(--agy-fw-medium,500);cursor:pointer}
        .pt-ext-prompt-toggle:hover{color:var(--foreground);text-decoration:underline}
-@@ -987,7 +995,14 @@
+@@ -987,7 +997,14 @@
        .pt-subws-k0-think{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;font-weight:var(--agy-fw-normal,400);color:var(--muted-foreground)}
        .pt-subws-k0-think[data-expanded=true]{color:var(--foreground)}
        .pt-subws-k0-files{display:inline-flex;align-items:center;gap:8px;min-width:0;width:100%;font-size:12.5px;font-weight:var(--agy-fw-medium,500);color:var(--foreground)}
@@ -1070,7 +1079,7 @@ index 152b485..a1c87ec 100644
        .pt-subws-group-err{margin-left:6px;padding:1px 6px;border-radius:9999px;font-size:11px;font-weight:var(--agy-fw-medium,500);background:color-mix(in srgb,var(--error) 14%,transparent);color:var(--error);flex:none}
        .pt-subws-group-btn{display:flex;align-items:center;gap:4px;width:100%;min-height:32px;padding:4px 8px;border:0;border-radius:8px;background:transparent;color:var(--muted-foreground);font:inherit;font-size:13.5px;text-align:left;cursor:pointer;transition:color 120ms ease,background-color 120ms ease;box-sizing:border-box}
        .pt-subws-group-btn:hover{color:var(--foreground);background:color-mix(in srgb,var(--foreground) 5%,transparent)}
-@@ -1004,16 +1019,41 @@
+@@ -1004,16 +1021,41 @@
        .pt-subws-tool[data-ok=false]{background:color-mix(in srgb,var(--error) 6%,transparent)}
        .pt-subws-tool-btn{display:flex;align-items:center;gap:7px;width:100%;min-height:28px;padding:3px 8px;border:0;border-radius:7px;background:transparent;color:var(--foreground);font:inherit;font-size:12px;text-align:left;cursor:pointer;transition:background-color 120ms ease;min-width:0;box-sizing:border-box}
        .pt-subws-tool-btn:hover{background:color-mix(in srgb,var(--foreground) 5%,transparent)}
@@ -1119,7 +1128,7 @@ index 152b485..a1c87ec 100644
        .pt-ext-native-md pre,.pt-ext-native-md table,.pt-subws-md pre{max-width:100%;overflow-x:auto;box-sizing:border-box}
        .pt-ext-native-md a,.pt-ext-native-md code,.pt-subws-md a,.pt-subws-md code{overflow-wrap:anywhere;word-break:break-word}
        .pt-ext-native-md pre code,.pt-subws-md pre code{white-space:pre;overflow-wrap:normal;word-break:normal}
-@@ -1028,7 +1068,11 @@
+@@ -1028,7 +1070,11 @@
        .pt-subws-md pre code{padding:0;background:transparent;font-size:12px;line-height:1.5;white-space:pre;overflow-wrap:normal;word-break:normal}
        .pt-subws-md a{color:var(--primary);text-decoration:underline}
        .pt-subws-md hr{border:0;border-top:1px solid var(--border);margin:4px 0}
@@ -1132,7 +1141,7 @@ index 152b485..a1c87ec 100644
        .pt-subws-files-btn{display:flex;align-items:center;gap:8px;width:100%;height:36px;padding:0 12px;border:0;background:transparent;color:var(--foreground);font:inherit;font-size:12.5px;font-weight:var(--agy-fw-medium,500);cursor:pointer;text-align:left;transition:background-color 120ms ease;box-sizing:border-box}
        .pt-subws-files-btn:hover{background:color-mix(in srgb,var(--foreground) 4%,transparent)}
        .pt-diff-add{color:var(--success,#16a34a);font-variant-numeric:tabular-nums;font-weight:var(--agy-fw-medium,500)}
-@@ -1037,7 +1081,7 @@
+@@ -1037,7 +1083,7 @@
        .pt-subws-file-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:5px 12px;font-size:12px;min-width:0}
        .pt-subws-file-path{font-family:var(--font-mono,monospace);font-size:11.5px;color:var(--foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
        .pt-subws-file-diff{display:inline-flex;align-items:center;gap:6px;flex:none;font-size:11.5px}
@@ -1141,7 +1150,7 @@ index 152b485..a1c87ec 100644
        .pt-subws-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:64px 20px;text-align:center;color:var(--muted-foreground)}
        .pt-subws-composer-wrap,.pt-subws-composer-inner{max-width:680px;width:100%;margin:0 auto 12px;padding:0 20px;flex:none;box-sizing:border-box}
        .pt-subws-page[data-mode=docked] .pt-subws-composer-wrap,.pt-subws-page[data-mode=docked] .pt-subws-composer-inner{max-width:680px;padding:0 14px;margin-bottom:10px}
-@@ -2904,6 +2948,15 @@
+@@ -2904,6 +2950,15 @@
        if(k==='web_search'||k==='search_web'||k==='fetch_url')return 'web';
        return 'explore';
      };
@@ -1157,7 +1166,7 @@ index 152b485..a1c87ec 100644
      const formatNativeElapsed=ms=>{
        const total=Math.max(0,Math.floor((Number(ms)||0)/1000));
        const hVal=Math.floor(total/3600);
-@@ -2912,11 +2965,9 @@
+@@ -2912,11 +2967,9 @@
        return hVal>0?`${hVal}h ${mVal}m ${sVal}s`:mVal>0?`${mVal}m ${sVal}s`:`${sVal}s`;
      };
      const renderNativeShimmerText=(label,shimmer)=>h('span',{
@@ -1171,7 +1180,7 @@ index 152b485..a1c87ec 100644
      const formatSubagentToolGroupLabel=(calls,isRunning)=>{
        const list=Array.isArray(calls)?calls:[];
        if(!list.length)return isRunning?text('正在探索','Exploring'):text('探索记录','Explored');
-@@ -2987,6 +3038,26 @@
+@@ -2987,6 +3040,26 @@
        };
        for(let si=0;si<steps.length;si++){
          const step=steps[si];
@@ -1198,15 +1207,46 @@ index 152b485..a1c87ec 100644
          const thinkText=String(step?.thinking||'').trim();
          const calls=Array.isArray(step?.toolCalls)?step.toolCalls:[];
          const stepText=String(step?.text||'').trim();
-@@ -3159,6 +3230,7 @@
+@@ -3108,6 +3181,29 @@
+       if(typeof el.closest==='function'&&el.closest('textarea,input,select,button,[contenteditable="true"],[data-testid="agy-subws-quote-btn"],.pt-subws-composer-wrap,.pt-subws-side,.pt-subws-header'))return true;
+       return false;
+     };
++    // Keep focus and inertness owned by the browser, even in a transformed
++    // docked pane where the host does not expose ReactDOM.createPortal.
++    function SubagentDeleteDialog({title,onClose,children}){
++      const ref=R.useRef(null);
++      R.useLayoutEffect(()=>{
++        const dialog=ref.current;
++        dialog.showModal();
++        activeModalCount++;
++        return()=>{
++          dialog.close();
++          activeModalCount--;
++        };
++      },[]);
++      return h('dialog',{
++        ref,className:'pt-subws-delete','aria-label':title,'data-testid':'agy-ext-subagent-delete-dialog',
++        onCancel:e=>{e.preventDefault();onClose();},
++        onClick:e=>{if(e.target===e.currentTarget)onClose();}
++      },h('div',{className:'pt-acct-modal-card'},
++        h('div',{className:'pt-row'},
++          h('strong',null,title),
++          h('button',{type:'button',className:'pt-subws-icon-btn','aria-label':t('关闭'),onClick:onClose},icon('close',16))),
++        children));
++    }
+     function SubagentWorkspaceView({initialSessionId='',conversationId='',mode='fullscreen',nativeTab=false,onExitToDashboard,onClose,onToggleFullscreen}){
+       useData();
+       const isDocked=mode==='docked';
+@@ -3159,6 +3255,8 @@
        const [permPopoverOpen,setPermPopoverOpen]=R.useState(false);
        const [permissionOverrides,setPermissionOverrides]=R.useState(()=>new Map());
        const [sidebarOpen,setSidebarOpen]=R.useState(true);
 +      const [deleteModal,setDeleteModal]=R.useState(null);
++      const [deleting,setDeleting]=R.useState(false);
        const [nowMs,setNowMs]=R.useState(()=>Date.now());
        const pageRef=R.useRef?R.useRef(null):R.useState(()=>({current:null}))[0];
        const feedRef=R.useRef?R.useRef(null):R.useState(()=>({current:null}))[0];
-@@ -3208,7 +3280,8 @@
+@@ -3208,7 +3306,8 @@
        const desiredPermIndex=Math.max(0,permOptions.findIndex(opt=>opt.value===desiredPermission));
        const activePermMeta=permOptions[Math.min(desiredPermIndex,allowedPermIndex)];
        const isSelectedRunning=activeIdSet.has(selectedId)&&isActiveRunningWorker(session);
@@ -1216,7 +1256,7 @@ index 152b485..a1c87ec 100644
        const firstSessionId=String(allItems[0]?.sessionId||'');
        const renderDetailLoading=()=>h('div',{className:'pt-subws-live',role:'status','data-testid':'agy-subws-loading'},subLabel('正在加载对话记录…','Loading conversation…'));
  
-@@ -3266,7 +3339,12 @@
+@@ -3266,7 +3365,12 @@
                }else if(res?.code==='session-not-found'){
                  externalDetailCache.delete(reqId);
                }else return;
@@ -1230,7 +1270,7 @@ index 152b485..a1c87ec 100644
              }catch{}
            })().finally(()=>pending.details.delete(reqId));
            pending.details.set(reqId,req);
-@@ -3322,13 +3400,35 @@
+@@ -3322,13 +3426,35 @@
        },[selectedId,scopedConvId]);
  
        R.useEffect(()=>{
@@ -1269,7 +1309,7 @@ index 152b485..a1c87ec 100644
  
        R.useEffect(()=>{
          if(!isSelectedRunning)return;
-@@ -3441,7 +3541,7 @@
+@@ -3441,7 +3567,7 @@
              clearSelectionQuote();
              return;
            }
@@ -1278,7 +1318,7 @@ index 152b485..a1c87ec 100644
            const active=document?.activeElement;
            if(active){
              if(active.closest?.('[role="dialog"],[role="listbox"],[role="menu"],[data-testid="agy-ext-subagent-ctx-popover"],[data-testid="agy-ext-subagent-speed-popover"],[data-testid="agy-subws-perm-popover"],[data-testid="agy-external-permission-popover"],[data-testid="agy-quick-popover"]'))return;
-@@ -3455,7 +3555,7 @@
+@@ -3455,7 +3581,7 @@
          };
          window.addEventListener('keydown',onKeyDown);
          return()=>{window.removeEventListener?.('keydown',onKeyDown);};
@@ -1287,47 +1327,50 @@ index 152b485..a1c87ec 100644
  
        const attachQuote=rawText=>{
          const cleaned=normalizeSubagentQuoteText(rawText);
-@@ -3475,6 +3575,39 @@
+@@ -3475,6 +3601,42 @@
          setQuotes(prev=>prev.filter(q=>q.id!==id));
        };
  
-+      const restorePointerEventsIfUnlocked=()=>{
-+        try{
-+          if(typeof document==='undefined')return;
-+          const hasVisibleModal=Boolean(document.querySelector('[data-agy-modal-root],[data-testid="agy-conv-delete-dialog"],[data-testid="agy-archive-confirm-dialog"],[data-testid="agy-export-md-backdrop"],[role="dialog"][aria-modal="true"]'));
-+          if(hasVisibleModal)return;
-+          if(document.body?.style?.pointerEvents==='none')document.body.style.pointerEvents='';
-+          if(document.documentElement?.style?.pointerEvents==='none')document.documentElement.style.pointerEvents='';
-+        }catch{}
-+      };
-+      const handleConfirmDelete=cascade=>{
++      const closeDeleteDialog=()=>setDeleteModal(null);
++      const handleConfirmDelete=async cascade=>{
 +        const sid=String(deleteModal?.sessionId||'').trim();
-+        setDeleteModal(null);
++        closeDeleteDialog();
++        if(!sid||deleting)return;
++        setDeleting(true);
 +        setCtxPopoverOpen(false);
 +        setSpeedPopoverOpen(false);
 +        setPermPopoverOpen(false);
-+        if(!sid)return;
-+        const remaining=allItems.filter(it=>String(it?.sessionId||'')!==sid);
-+        const nextSid=remaining.length>0?String(remaining[0].sessionId):'';
-+        setTimeout(()=>{
-+          restorePointerEventsIfUnlocked();
++        try{
++          const result=await env.deleteExternalWorker(sid,{cascade});
++          if(!result?.ok)throw new Error(result?.error||text('删除会话失败','Failed to delete session'));
++          externalDetailCache.delete(sid);
++          externalDetailReqSeq.delete(sid);
 +          for(const slot of externalStatusByScope.values()){
 +            if(!slot?.data)continue;
 +            slot.appliedSeq=++slot.reqSeq;
-+            const nextActive=(Array.isArray(slot.data.active)?slot.data.active:[]).filter(w=>String(w?.sessionId||'')!==sid);
-+            const nextRecent=(Array.isArray(slot.data.recent)?slot.data.recent:[]).filter(w=>String(w?.sessionId||'')!==sid);
-+            slot.data={...slot.data,active:nextActive,recent:nextRecent,totalRecentCount:Math.max(0,(Number(slot.data.totalRecentCount)||nextRecent.length)-1)};
++            const {active,recent,totalActiveCount,totalRecentCount}=slot.data;
++            const nextActive=active.filter(w=>w.sessionId!==sid);
++            const nextRecent=recent.filter(w=>w.sessionId!==sid);
++            slot.data={...slot.data,active:nextActive,recent:nextRecent,
++              totalActiveCount:Math.max(0,totalActiveCount-(active.length-nextActive.length)),
++              totalRecentCount:Math.max(0,totalRecentCount-(recent.length-nextRecent.length))};
 +          }
 +          emitExternalStatus();
-+          if(nextSid)selectSession(nextSid);
-+          else changeSession('');
-+          void env.deleteExternalWorker(sid,{cascade:Boolean(cascade)}).catch(()=>{});
-+        },0);
++          if(!unmountedRef.current&&selectedIdRef.current===sid){
++            const next=allItems.find(item=>item.sessionId!==sid);
++            if(next)selectSession(next.sessionId);
++            else changeSession('');
++          }
++        }catch(err){
++          if(!unmountedRef.current&&selectedIdRef.current===sid)setSendError(err.message||text('删除会话失败','Failed to delete session'));
++        }finally{
++          if(!unmountedRef.current)setDeleting(false);
++        }
 +      };
        const selectSession=sid=>{
          const next=String(sid||'').trim();
          if(!next)return;
-@@ -3483,11 +3616,40 @@
+@@ -3483,11 +3645,40 @@
          if(isDocked)env.selectAuxSubagent?.(next);
        };
  
@@ -1369,7 +1412,7 @@ index 152b485..a1c87ec 100644
          setSending(true);
          setSendError('');
          setDraft('');
-@@ -3737,38 +3899,49 @@
+@@ -3737,38 +3928,49 @@
          const isFailed=!isRunning&&tc?.ok===false;
          const dataOk=isRunning?undefined:isFailed?'false':'true';
          const name=String(tc?.name||'tool');
@@ -1436,7 +1479,7 @@ index 152b485..a1c87ec 100644
          if(NativeK0){
            return h('div',{key:`tc-${toolKey}`,className:'pt-subws-tool','data-ok':dataOk,'data-testid':`agy-subws-tool-${toolKey}`},
              h(NativeK0,{
-@@ -3790,39 +3963,8 @@
+@@ -3790,39 +3992,8 @@
  
        const renderThinkingNode=seg=>{
          const thinkKey=seg.key;
@@ -1478,7 +1521,7 @@ index 152b485..a1c87ec 100644
        };
  
        const renderToolGroup=(seg,ti,turnStartedAt)=>{
-@@ -3838,13 +3980,9 @@
+@@ -3838,13 +4009,9 @@
              :renderToolCall(item.tc,ti,item.stepIndex,item.callIndex)));
          const buildTriggerContent=expanded=>h(R.Fragment,null,
            renderNativeShimmerText(groupLabel,Boolean(seg.isActive)&&!expanded),
@@ -1493,7 +1536,7 @@ index 152b485..a1c87ec 100644
              h(NativeK0,{
                defaultExpanded:Boolean(seg.isActive),
                isActive:Boolean(seg.isActive),
-@@ -3883,6 +4021,68 @@
+@@ -3883,6 +4050,68 @@
          const isTurnTerminal=['completed','failed','timeout','aborted','stale'].includes(turn?.status);
          const isTurnRunning=isLastTurn&&!isTurnTerminal&&isSelectedRunning;
          const segments=buildSubagentTurnSegments(steps,ti,isTurnRunning,showFinal);
@@ -1562,7 +1605,7 @@ index 152b485..a1c87ec 100644
          return h('div',{key:turn?.id||`turn-${ti}`,className:'pt-subws-turn','data-testid':`agy-subws-turn-${ti}`},
            rawPrompt&&h('div',{className:'pt-ext-user-bubble-row'},
              h('div',{className:'pt-ext-user-bubble-frame','data-testid':`agy-subws-prompt-frame-${ti}`},
-@@ -3896,11 +4096,8 @@
+@@ -3896,11 +4125,8 @@
                        onClick:()=>setExpandedPrompts(prev=>({...prev,[promptKey]:!prev[promptKey]}))
                      },promptOpen?text('收起','Collapse'):text('展开','Expand')))
                  :h('div',{className:'pt-ext-user-bubble-inner','data-testid':`agy-subws-prompt-${ti}`},rawPrompt))),
@@ -1576,7 +1619,7 @@ index 152b485..a1c87ec 100644
            showFinal&&h(NativeSubagentMarkdown,{markdown:finalText,className:'pt-subws-md',testId:`agy-subws-final-${ti}`}),
            turn?.error&&h('div',{className:'pt-proxy-feedback','data-tone':'error',role:'alert','data-testid':`agy-subws-turn-error-${ti}`},String(turn.error)),
            renderChangedFilesCard(turn?.touchedFiles,String(ti)));
-@@ -4058,6 +4255,21 @@
+@@ -4058,6 +4284,22 @@
            h('div',{className:'pt-subws-head-left','data-testid':'agy-ext-subagent-title'},
              h('h1',{className:'pt-subws-title','data-testid':'agy-subws-title','data-pt-tip':roleTitle,'data-pt-tip-place':'bottom'},roleTitle)),
            h('div',{className:'pt-subws-head-right'},
@@ -1589,6 +1632,7 @@ index 152b485..a1c87ec 100644
 +              'data-pt-tip':text('删除会话','Delete session'),
 +              'data-pt-tip-place':'bottom',
 +              'data-testid':'agy-ext-subagent-delete',
++              disabled:deleting,
 +              onClick:()=>{
 +                const curItem=allItems.find(it=>String(it?.sessionId||'')===selectedId)||session||{};
 +                const hasCompanion=Boolean(curItem?.backend==='companion'||session?.backend==='companion'||curItem?.adapterSessionId||session?.adapterSessionId);
@@ -1598,7 +1642,7 @@ index 152b485..a1c87ec 100644
              h(Uy,{
                variant:'ghost',
                size:'sm',
-@@ -4134,8 +4346,8 @@
+@@ -4134,8 +4376,8 @@
                        sessionFiles.length>0&&renderChangedFilesCard(sessionFiles,'session'),
                        isLoadingDetail
                          ?renderDetailLoading()
@@ -1609,7 +1653,7 @@ index 152b485..a1c87ec 100644
              h('div',{className:'pt-subws-composer-wrap pt-subws-composer-inner'},
                h('div',{className:'pt-subws-composer'},
                  clearState.error&&h('div',{className:'pt-proxy-feedback','data-tone':'error',role:'alert','data-testid':'agy-subws-clear-error'},clearState.error),
-@@ -4156,9 +4368,17 @@
+@@ -4156,9 +4398,17 @@
                    className:'pt-subws-input',
                    rows:1,
                    value:draft,
@@ -1630,7 +1674,7 @@ index 152b485..a1c87ec 100644
                    'data-testid':'agy-ext-subagent-input',
                    onChange:e=>{
                      setDraft(e?.target?.value??'');
-@@ -4198,17 +4418,29 @@
+@@ -4198,17 +4448,29 @@
                        onClick:()=>{void handleCopyResume();}
                      },icon(copiedResume?'check':'terminal',15,{'aria-hidden':true})),
                      isSelectedRunning
@@ -1671,17 +1715,15 @@ index 152b485..a1c87ec 100644
                        :h(Uy,{
                            variant:'primary',
                            size:'icon',
-@@ -4281,7 +4513,47 @@
+@@ -4281,7 +4543,46 @@
                  active:String(item?.sessionId||'')===selectedId,
                  testIdPrefix:'agy-subws-side-row',
                  onClick:selectSession
 -              }))))));
 +              })))),
-+        h(ModalFrame,{
-+          open:Boolean(deleteModal),
++        deleteModal&&h(SubagentDeleteDialog,{
 +          title:text('删除子智能体','Delete subagent'),
-+          onClose:()=>{setDeleteModal(null);setTimeout(restorePointerEventsIfUnlocked,0);},
-+          testId:'agy-ext-subagent-delete-dialog'
++          onClose:closeDeleteDialog
 +        },
 +          h('div',{style:{display:'flex',flexDirection:'column',gap:12}},
 +            deleteModal?.title&&h('div',{style:{fontSize:12.5,color:'var(--muted-foreground)',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},deleteModal.title),
@@ -1692,7 +1734,8 @@ index 152b485..a1c87ec 100644
 +            h('div',{style:{display:'flex',justifyContent:'flex-end',flexWrap:'wrap',gap:8,paddingTop:4}},
 +              h('button',{
 +                type:'button',
-+                onClick:()=>{setDeleteModal(null);setTimeout(restorePointerEventsIfUnlocked,0);},
++                'data-testid':'agy-ext-subagent-delete-cancel',
++                onClick:closeDeleteDialog,
 +                style:{
 +                  padding:'6px 12px',borderRadius:8,border:'1px solid var(--border)',
 +                  background:'var(--secondary)',color:'var(--foreground)',fontSize:12.5,cursor:'pointer'
@@ -1720,7 +1763,7 @@ index 152b485..a1c87ec 100644
      }
      function AuxSubagentTab({sessionId=''}){
        useData();
-@@ -10033,6 +10305,41 @@
+@@ -10033,6 +10334,41 @@
        };
  
        const trustedAdapters=Array.isArray(options?.trustedCompanionAdapters)?options.trustedCompanionAdapters:[];
@@ -1762,7 +1805,7 @@ index 152b485..a1c87ec 100644
        const toggleAdapterTrust=(mod,checked)=>{
          const next=checked
            ?[...new Set([...trustedAdapters,mod.id])]
-@@ -10072,6 +10379,23 @@
+@@ -10072,6 +10408,23 @@
              h('a',{href:mod.repoUrl,target:'_blank',rel:'noopener noreferrer','data-testid':`agy-mod-open-${mod.id}`,className:'pt-mod-link'},
                icon('open_in_new',13,{'aria-hidden':true}),
                h('span',null,text('打开仓库','Open repo'))))),
@@ -2063,6 +2106,76 @@ index e4b79c3..bc070a0 100644
  
  - **Fast tasks (< `waitMs`)**: complete inline in a single call and return `{ ok: true, status: "completed", text, touchedFiles, ... }`.
  - **Native reactive wakeup (`wakeArmed: true`, `wakeMode: "push"`)**:
+diff --git a/tests/accounts.test.mjs b/tests/accounts.test.mjs
+index dacfcfd..a641971 100644
+--- a/tests/accounts.test.mjs
++++ b/tests/accounts.test.mjs
+@@ -362,6 +362,7 @@ function createPanelHarness(accountsData, opts = {}, hooks = {}) {
+       recordHook('useEffect');
+       if (typeof hooks.useEffect === 'function') hooks.useEffect(fn, deps);
+     },
++    useLayoutEffect: hooks.useLayoutEffect,
+     useSyncExternalStore: (_, getSnap) => {
+       recordHook('useSyncExternalStore');
+       return getSnap();
+@@ -475,7 +476,7 @@ function createPanelHarness(accountsData, opts = {}, hooks = {}) {
+     sendExternalWorkerMessage: (id, prompt, permission) => (hooks.sendExternalWorkerMessage ? hooks.sendExternalWorkerMessage(id, prompt, permission) : Promise.resolve({ ok: true, started: true, sessionId: id })),
+     abortExternalWorker: id => (hooks.abortExternalWorker ? hooks.abortExternalWorker(id) : Promise.resolve({ ok: true, sessionId: id, signaled: true })),
+     clearExternalWorkers: opts => (hooks.clearExternalWorkers ? hooks.clearExternalWorkers(opts) : Promise.resolve({ ok: true, cleared: 0 })),
+-    deleteExternalWorker: id => (hooks.deleteExternalWorker ? hooks.deleteExternalWorker(id) : Promise.resolve({ ok: true, deleted: true })),
++    deleteExternalWorker: (id, options) => (hooks.deleteExternalWorker ? hooks.deleteExternalWorker(id, options) : Promise.resolve({ ok: true, deleted: true })),
+     openExternalSubagent: (id, o) => hooks.openExternalSubagent?.(id, o),
+     closeExternalSubagent: () => hooks.closeExternalSubagent?.(),
+     expandExternalSubagentFullscreen: hooks.expandExternalSubagentFullscreen ? id => hooks.expandExternalSubagentFullscreen(id) : undefined,
+@@ -9771,3 +9772,48 @@ test('Issue #833: auto-switch matches orchestrators, ignores disabled models, an
+   assert.deepEqual(rank('Gemini Neon (High)'), ['pro']);
+   assert.deepEqual(rank('DeepSeek V4').sort(), ['pro', 'trial']);
+ });
++
++test('subagent delete dialog releases its own modal on cancel, dismissal, failure and confirmation', async () => {
++  const session = { sessionId: 'mock_session', backend: 'companion', status: 'completed', role: 'Review' };
++  const calls = [];
++  let mount;
++  let opened = false;
++  let fail = true;
++  const ui = createPanelHarness(null, { externalSubagents: true }, {
++    NativeModal: () => assert.fail('delete must not acquire the host modal lock'),
++    useLayoutEffect: effect => { mount = effect; },
++    externalWorkers: { active: [], recent: [session] },
++    externalWorkerDetail: () => session,
++    deleteExternalWorker: async (id, { cascade }) => {
++      calls.push([id, cascade]);
++      return fail ? { ok: false, error: 'rejected' } : { ok: true, deleted: true };
++    }
++  });
++  const render = () => ui.renderSubagentWorkspace({ initialSessionId: session.sessionId, mode: 'docked' });
++  const button = (tree, suffix = '') => ui.find(tree, 'agy-ext-subagent-delete' + suffix);
++  async function exercise(action) {
++    button(render()).props.onClick();
++    const dialog = button(render(), '-dialog');
++    assert.equal(dialog.type, 'dialog');
++    dialog.props.ref.current = {
++      showModal() { assert.equal(opened, false); opened = true; },
++      close() { assert.equal(opened, true); opened = false; }
++    };
++    const unmount = mount();
++    assert.equal(opened, true);
++    const result = action(dialog);
++    assert.equal(button(render(), '-dialog'), null);
++    unmount();
++    assert.equal(opened, false);
++    await result;
++  }
++  await exercise(dialog => button(dialog, '-cancel').props.onClick());
++  await exercise(dialog => dialog.props.onCancel({ preventDefault() {} }));
++  await exercise(dialog => dialog.props.onClick({ target: dialog, currentTarget: dialog }));
++  assert.deepEqual(calls, []);
++  await exercise(dialog => button(dialog, '-confirm').props.onClick());
++  assert.equal(ui.collectText(ui.find(render(), 'agy-ext-subagent-error')).trim(), 'rejected');
++  fail = false;
++  await exercise(dialog => button(dialog, '-local').props.onClick());
++  assert.deepEqual(calls, [[session.sessionId, true], [session.sessionId, false]]);
++});
 diff --git a/tests/external-parent-message.test.mjs b/tests/external-parent-message.test.mjs
 new file mode 100644
 index 0000000..52e2816

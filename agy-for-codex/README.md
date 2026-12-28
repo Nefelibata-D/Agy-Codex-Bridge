@@ -110,7 +110,21 @@ codex plugin add agy-for-codex@agy-codex-bridge
 | 只改了本地源码，或桌面仍在运行旧 MCP | 先更新 Marketplace 指向的文件并重新加载插件，必要时完全退出后再打开桌面应用。同版本覆盖不会触发 Broker 升级。 |
 | 桌面启动时未开启 CDP | 保存工作并完全退出后，用 CDP 快捷方式重新打开。MCP 工具可独立使用。 |
 
-快捷方式指向用户状态目录下的 `launcher/`，只负责启动桌面应用。可用 `agy_logs()` 核对 `pluginVersion`、`brokerVersion`、`brokerProtocol`、`brokerAction`、`cdpConnected` 和 `sidebarInjected`。最后一项表示脚本注入成功，界面是否可见还取决于桌面版本和面板状态。
+快捷方式指向用户状态目录下的 `launcher/`，只负责启动桌面应用。可用 `agy_logs()` 核对 `pluginVersion`、`brokerVersion`、`brokerProtocol` 和 `brokerAction`。
+
+### 找不到 Gemini 入口
+
+打开右侧「新标签页 → 打开」，再用 `$gemini-setup` 检查。旧版缺少的字段表示尚未验证。
+
+| 诊断结果 | 含义 |
+| --- | --- |
+| `cdpReachable=true`，`cdpConnected=false` | 调试端口可用，正在等待可识别的主窗口。多个主窗口同时打开时，请聚焦目标窗口。 |
+| `cdpTargetRole=main`，`sidebarInjected=true` | 已在主窗口加载脚本。还需查看入口状态。 |
+| `launcherState=waiting` | 等待打开右侧启动面板。 |
+| `launcherState=visible` | 检测到可见的 Gemini 卡片。 |
+| `launcherState=missing` | 已检测到启动面板，但卡片不可见。请反馈桌面端版本和上述诊断字段。 |
+
+Broker 一次连接一个主窗口，连接后保持绑定。关闭该窗口或重新加载页面时会重新识别目标。
 
 ## 目录与环境变量说明
 

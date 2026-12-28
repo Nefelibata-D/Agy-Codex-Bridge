@@ -10,7 +10,7 @@
 
 **2. 在 PowerShell、Bash 或 Zsh 中执行**
 
-`codex-for-agy` v1.1.1 的补丁已适配 Agy Powertools `v2.20.27`。直接执行完整安装即可；若上游未来版本或过旧版本与补丁不兼容，脚本会自动中止并清理/回滚，不破坏已有安装：
+`codex-for-agy` v1.1.2 的补丁已在 Agy Powertools `v2.20.27` 上验证。直接执行完整安装即可。若上游版本与补丁不兼容，脚本会中止安装，清理新建的副本或回滚已有副本。
 
 ```sh
 npm install -g https://github.com/Nefelibata-D/Agy-Codex-Bridge/releases/latest/download/codex-for-agy-latest.tgz

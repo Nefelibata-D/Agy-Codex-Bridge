@@ -158,10 +158,14 @@ async function collectEnvDiagnostics() {
     : 'Broker upgrade deferred until tasks and requests finish.');
   if (action !== 'reuse' && initial?.startupError) issues.push(initial.startupError);
   if (broker && broker.strictPermissions !== true) issues.push('Restart the outdated broker with the updated plugin before delegating.');
-  if (broker?.cdpConnected === false) {
+  if (broker?.cdpReachable && broker.cdpConnected === false) {
+    issues.push('CDP is reachable. Waiting for a Codex main window. If multiple windows are open, focus the desired one.');
+  } else if (broker?.cdpConnected === false) {
     issues.push(`Optional sidebar disconnected from CDP port ${broker.cdpPort ?? process.env.CODEX_CDP_PORT ?? 9229}. Use the desktop launcher if you want sidebar integration.`);
   } else if (broker?.cdpConnected && broker.sidebarInjected === false) {
     issues.push('CDP connected, but sidebar injection has not been confirmed.');
+  } else if (broker?.launcherState === 'missing') {
+    issues.push('Codex launcher panel detected, but the Gemini card is not visible.');
   }
   return {
     nodeVersion: process.versions.node,
@@ -172,8 +176,11 @@ async function collectEnvDiagnostics() {
     agyCli: agy.ok ? `OK (v${agy.version}, ${agy.bin})` : `UNAVAILABLE (${agy.error})`,
     agyInitialized,
     agySignedIn: null,
+    cdpReachable: broker?.cdpReachable ?? null,
     cdpConnected: broker?.cdpConnected ?? null,
+    cdpTargetRole: broker?.cdpTargetRole ?? null,
     sidebarInjected: broker?.sidebarInjected ?? null,
+    launcherState: broker?.launcherState ?? null,
     uiBuilt: broker?.uiBuilt ?? null,
     strictPermissions: broker?.strictPermissions === true,
     codexDesktop: codexExe ? codexExe.appBundle || codexExe.path : 'NOT FOUND',
@@ -231,7 +238,7 @@ process.stdin.on('data', async (chunk) => {
           result: {
             protocolVersion: params?.protocolVersion || '2024-11-05',
             capabilities: { tools: {} },
-            serverInfo: { name: 'agy-for-codex', version: '1.1.1' },
+            serverInfo: { name: 'agy-for-codex', version: '1.1.2' },
             instructions: MCP_INSTRUCTIONS
           }
         });
