@@ -1,34 +1,40 @@
 # agy-for-codex
 
-零侵入、跨平台（**Windows / macOS / Linux**）的 **Codex Desktop → Antigravity (`agy acp`) Gemini 子智能体桥接与原生集成 UI**。
+在 Codex 中调用 Gemini。插件通过 MCP 连接 `agy acp`，自带四个技能和预构建的 Codex Desktop 侧栏。[English quick start](../README.en.md#codex-to-gemini) · [反向安装](../codex-for-agy/README.md)
 
-## 核心能力
-- **原生右侧面板与摘要集成**：零修改 Codex 安装包，通过原生 `--remote-debugging-port=9229` 以 Light-DOM 复用 Codex 全部原生 CSS 主题变量，在右侧「打开」入口与「摘要」抽屉中直接管理 Gemini 子智能体。
-- **双向协作** 支持 `agy_run`、`agy_status`、`agy_wait`、`agy_permission`、`agy_steer`、`agy_cancel`、`agy_list`、`agy_logs` 八个 MCP 工具。
-- **权限审批** 启动和续接任务前确认执行模式。桥接层只自动选择唯一的一次性允许选项，长期授权需要明确选择。
-- **状态持久化与级联清理**：会话与归属关系保存在系统标准用户数据目录，升级或重装包不会丢失；支持单条/批量级联清理 CLI 落盘会话。
+## 快速安装
 
----
+**1. 准备环境**
 
-## 安装与一键配置
+安装 Node.js 22 或更高版本、Git 和 [Codex CLI](https://developers.openai.com/codex/cli/)。登录 Codex 并确认 `codex plugin --help` 可用。单独安装 [Antigravity CLI](https://antigravity.google/download)，在终端运行 `agy` 登录。`agy --version` 只能检查 CLI 是否可用。
 
-### 前置依赖
-- **Node.js >= 22**
-- **Google Antigravity CLI (`agy`)（必需）**：需单独安装独立 CLI（仅安装 Antigravity 桌面客户端不包含 `agy`），从 https://antigravity.google/download 安装后在终端运行一次 `agy` 完成登录，并确认 `agy --version` 有输出
-- **OpenAI Codex Desktop**
-
-### Codex Marketplace 安装
-
-在仓库根目录执行以下命令。插件自带 MCP、三个任务技能、一个安装引导技能和预构建侧栏。无需再执行 npm 的 `setup`。
+**2. 在任意目录使用 Codex Marketplace 安装**
 
 ```sh
-codex plugin marketplace add .
+codex plugin marketplace add Nefelibata-D/Agy-Codex-Bridge
 codex plugin add agy-for-codex@agy-codex-bridge
+codex plugin list --marketplace agy-codex-bridge
 ```
 
-安装后从插件的设置入口启动引导，也可以直接输入「用 `$gemini-setup` 检查本机的 Gemini 插件」。引导通过 `agy_logs()` 分别检查 Node.js、CLI、配置目录、后台服务和侧栏连接。配置目录存在只表示本机已有配置，登录状态仍待确认。检查不会创建 Gemini 任务。
+确认插件状态为 `installed, enabled`。已添加过此市场时跳过第一条。只需一种安装渠道，重复运行 npm 版的 `setup` 会额外注册一个全局 MCP 服务。
 
-Marketplace 默认不创建桌面快捷方式。需要侧栏时，可以明确要求引导创建启动器，再用它启动 Codex Desktop。启动器会开启本地远程调试端口。仅使用 MCP 工具时无需连接侧栏。
+**3. 在 Codex 新会话中发送以下消息**
+
+> 用 `$gemini-setup` 检查 Gemini 插件环境。
+
+引导会通过 `agy_logs()` 检查 Node.js、CLI、后台服务和侧栏连接。检查不会创建 Gemini 任务。已有配置目录不能证明登录有效。
+
+如果需要侧栏，再发送「用 `$gemini-setup` 创建 CDP 侧栏启动器」。保存工作，完全退出 Codex Desktop，再用下表中的快捷方式重新打开。启动器会开启本地调试端口，默认端口为 `9229`。只用 MCP 时可跳过。
+
+| 平台 | 启动器 |
+| --- | --- |
+| Windows | 桌面或开始菜单中的 `ChatGPT (cdp)` |
+| macOS | `~/Applications/Codex (Gemini).app` |
+| Linux | 应用菜单中的 `Codex (Gemini)` |
+
+## 使用技能
+
+Codex 自动启动 MCP 服务。使用侧栏时，可在右侧「打开」入口和「摘要」抽屉中查看任务。会话记录保存在用户状态目录，升级插件时保留。删除任务前请确认范围，侧栏支持级联清理关联的 CLI 会话。
 
 | 需求 | 技能 |
 | --- | --- |
@@ -39,30 +45,32 @@ Marketplace 默认不创建桌面快捷方式。需要侧栏时，可以明确�
 
 普通代码审查、Gemini API 咨询和检查插件源码本身都不应触发 Gemini 委派。
 
-### 从压缩包（`.tgz`）全局安装
+## 其他安装方式
 
-```bash
-# 1. 全局安装（压缩包已内置预构建 UI，零运行时依赖）
-npm install -g ./agy-for-codex-1.1.0.tgz
+### 本地源码作为 Marketplace 来源
 
-# 2. 注册全局 MCP、技能和 AGENTS.md 规则，并创建系统快捷方式（可加 --no-shortcut）
+仅适用于已下载完整仓库、希望从本机目录加载插件的开发者。在含有 `.agents/plugins/marketplace.json` 的**仓库根目录**执行，保留这个目录。GitHub 来源和本地来源共用同一个市场名，先用 `codex plugin marketplace list` 确认来源。
+
+```sh
+codex plugin marketplace add .
+codex plugin add agy-for-codex@agy-codex-bridge
+```
+
+### npm 全局安装
+
+仅在需要独立的 `agy-for-codex` 命令时选用。此方式会写入全局 MCP 配置、技能与 `AGENTS.md` 规则，并创建快捷方式。可用 `setup --no-shortcut` 跳过快捷方式。
+
+```sh
+npm install -g https://github.com/Nefelibata-D/Agy-Codex-Bridge/releases/latest/download/agy-for-codex-latest.tgz
 agy-for-codex setup
-
-# 3. 检查环境与端口状态
 agy-for-codex doctor
 ```
 
-### 从源码目录本地安装
-
-```bash
-cd agy-for-codex
-pnpm --dir ui install && npm run build:ui
-npm link          # 注册全局命令 agy-for-codex
-agy-for-codex setup
-```
+全局版可用 `agy-for-codex launch` 启动桌面应用，保存工作后可用 `agy-for-codex launch --restart` 重启。Marketplace 版使用上面的启动器，无需安装全局 CLI。
 
 ## MCP 调用约定
 
+- 工具包括 `agy_run`、`agy_status`、`agy_wait`、`agy_permission`、`agy_steer`、`agy_cancel`、`agy_list` 和 `agy_logs`。启动和续接任务前确认执行模式。自动审批仅限唯一的一次性允许选项，长期授权需要明确选择。
 - 首次调用 `agy_run` 需要 `prompt`、绝对路径 `cwd` 和简短的 `name`，不再接受 `title`。续接只需 `taskId` 和 `prompt`，沿用原项目目录。
 - 成功结果同时提供 `structuredContent` 和等价的 JSON 文本。单任务结果含 `taskId`、`status`、`turn`、`elapsedSec` 和 `event`。完成时读取 `output`，重复查询同一轮时检查 `alreadyDelivered`。
 - `agy_wait` 和 `agy_list` 始终返回 `tasks` 数组。批量等待时逐项处理 `pendingQuestion` 和 `pendingPermission`。`timeout` 只结束等待，任务继续运行。
@@ -79,27 +87,18 @@ agy-for-codex setup
 
 ---
 
-## 启动方式（Windows / macOS / Linux）
-
-安装完 `agy-for-codex setup` 后，**不需要手动启动 MCP**（Codex 会按 `config.toml` 自动拉起 `mcp-server.mjs` 并自动守护后台 broker）：
-
-| 平台 | 一键启动入口 | 命令行启动 |
-| :--- | :--- | :--- |
-| **Windows** | 桌面 / 开始菜单 **`ChatGPT (cdp)`** 快捷方式（无黑框） | `agy-for-codex launch` |
-| **macOS** | `~/Applications/Codex (Gemini).app` | `agy-for-codex launch` |
-| **Linux** | 应用菜单 **`Codex (Gemini)`**（`~/.local/share/applications/codex-gemini.desktop`） | `agy-for-codex launch` |
-
-如需重启已打开但未带 CDP 端口的 Codex 窗口：
-
-```bash
-agy-for-codex launch --restart
-```
-
----
-
 ## 升级和侧栏刷新
 
-通过原安装渠道更新插件。Marketplace 版由 Codex 加载，npm 版使用新版本的压缩包重新安装。插件不再查询 GitHub、拉取代码或执行全局安装。侧栏的「关于与设置」显示正在运行的版本，并提供发布记录链接。
+从 GitHub 添加的 Marketplace 使用以下命令升级。本地来源先更新仓库，再只执行第二条。npm 全局版通过新版本压缩包重新安装。
+
+```sh
+codex plugin marketplace upgrade agy-codex-bridge
+codex plugin add agy-for-codex@agy-codex-bridge
+```
+
+插件不再自行查询 GitHub 或安装更新。侧栏的「关于与设置」显示运行版本和发布记录链接。Codex 加载新 MCP 后才会开始后台服务交接。
+
+从 npm 全局版迁移到 Marketplace 时，先等旧任务结束，运行 `agy-for-codex uninstall` 移除旧配置，再运行 `npm uninstall -g agy-for-codex`。不要加 `--purge`，以保留运行状态。
 
 | 情况 | 处理方式 |
 | --- | --- |
@@ -135,10 +134,15 @@ agy-for-codex launch --restart
 
 ## 卸载
 
-```bash
-# 移除 ~/.codex/config.toml 中的 MCP 注册与系统快捷方式
-agy-for-codex uninstall
+**Marketplace 版**在任务结束后运行以下命令移除插件和缓存。单独创建的系统快捷方式可在确认不再使用后手动移除。
 
-# 如需同时清空运行时状态目录：
-agy-for-codex uninstall --purge
+```sh
+codex plugin remove agy-for-codex@agy-codex-bridge
+```
+
+**npm 全局版**先撤销全局配置和快捷方式，再卸载命令。默认保留运行状态。只有明确要删除任务记录等状态数据时，才在第一条命令末尾添加 `--purge`。
+
+```sh
+agy-for-codex uninstall
+npm uninstall -g agy-for-codex
 ```

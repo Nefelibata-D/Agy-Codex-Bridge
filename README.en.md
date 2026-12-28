@@ -10,92 +10,78 @@
 
 </div>
 
-Cross-platform bidirectional bridge between Google Antigravity (Gemini) and OpenAI Codex Desktop. Uses official protocols (`agy acp` / `codex app-server`) and Light-DOM CDP mounting without modifying application binaries.
+Call Gemini from Codex or delegate to Codex from Antigravity. Each direction works independently. Pick the app where you start the task.
 
-## Packages
-
-| Package | Direction | Protocol & Integration | Setup Command |
-| :--- | :--- | :--- | :--- |
-| [`agy-for-codex`](./agy-for-codex) | Codex Desktop → Antigravity (Gemini) | `agy acp` (JSON-RPC 2.0) + MCP + Light-DOM CDP | Codex Marketplace |
-| [`codex-for-agy`](./codex-for-agy) | Antigravity → OpenAI Codex | `codex app-server` (JSON-RPC 2.0) + Powertools adapter | `codex-for-agy install` |
-
-Both packages are independent and can be installed individually or together.
-
-## Prerequisites
-
-- Node.js `>= 22.0.0`
-- OpenAI Codex Desktop / CLI (authenticated)
-- **Google Antigravity CLI (`agy`)** (required for `agy-for-codex`: install the standalone `agy` CLI from https://antigravity.google/download — installing only the Antigravity Desktop App/IDE does not include `agy`; run `agy` once to sign in and verify `agy --version`)
-- Git (required when applying the `Agy Powertools` patch in `codex-for-agy`)
+| Start in | Delegate to | Installation guide |
+| --- | --- | --- |
+| Codex | Gemini | [Codex → Gemini](#codex-to-gemini) · Codex Marketplace |
+| Antigravity | Codex | [Gemini → Codex](#gemini-to-codex) · Companion plugin and Agy Powertools |
 
 ## Installation
 
-### 1. Codex → Gemini (`agy-for-codex`)
+<a id="codex-to-gemini"></a>
 
-#### Recommended installation through Codex Marketplace
+### Codex → Gemini
 
-Install the [Antigravity CLI](https://antigravity.google/download) and run `agy` once to sign in. The `agy --version` command only verifies CLI availability.
+**1. Prepare your environment**
 
-```bash
+Install [Node.js](https://nodejs.org/) 22 or later, Git and the [Codex CLI](https://developers.openai.com/codex/cli/). Sign in to Codex and check that `codex plugin --help` works. Install the standalone [Antigravity CLI](https://antigravity.google/download) and run `agy` once in your terminal to sign in. Running `agy --version` only verifies that the command is available.
+
+**2. Install and check the plugin from any directory**
+
+```sh
 codex plugin marketplace add Nefelibata-D/Agy-Codex-Bridge
 codex plugin add agy-for-codex@agy-codex-bridge
+codex plugin list --marketplace agy-codex-bridge
 ```
 
-Use `$gemini-setup` to check your environment and optionally create a CDP launcher. Skip the global npm `setup` command for Marketplace installs. When migrating, finish pending work, exit the legacy broker and recreate the launcher once. See [upgrades and sidebar refresh](./agy-for-codex/README.md#升级和侧栏刷新).
+Look for `installed, enabled`. The Marketplace plugin bundles the MCP server, four skills and a prebuilt sidebar. You can skip cloning the repository and building the UI. Do not run the global `agy-for-codex setup` alongside this installation.
 
-For a Git source, run the following commands to upgrade. For a local source, update your checkout and skip the first command.
+**3. Check the environment in a new Codex chat**
 
-```bash
+> Use `$gemini-setup` to check the Gemini plugin environment.
+
+The tools are ready to use without the sidebar. For the optional Codex Desktop sidebar, ask the same chat to “Use `$gemini-setup` to create the CDP sidebar launcher.” Save your work, fully quit the app and reopen it with **ChatGPT (cdp)** on Windows or **Codex (Gemini)** on macOS or Linux. The launcher enables a local debugging port.
+
+[Skills, sidebar and removal guide in Chinese](./agy-for-codex/README.md)
+
+<a id="gemini-to-codex"></a>
+
+### Gemini → Codex
+
+**1. Prepare your environment**
+
+Install Antigravity Desktop, **Node.js 22.13 or later**, npm, Git and the Codex CLI. Run `codex login` in a terminal to sign in.
+
+**2. Install on a fresh system using PowerShell, Bash or Zsh**
+
+> **Compatibility** · The patch shipped with `codex-for-agy` v1.1.0 conflicts with Agy Powertools v2.20.27. Install the companion and the tested Powertools v2.20.26 separately. Stop if any command fails.
+
+```sh
+npm install -g https://github.com/Nefelibata-D/Agy-Codex-Bridge/releases/download/v1.1.0/codex-for-agy-1.1.0.tgz
+codex-for-agy install --plugin-only
+node "$(npm root -g)/codex-for-agy/scripts/update-powertools.mjs" --version 2.20.26
+codex-for-agy doctor
+```
+
+`--plugin-only` registers the Codex adapter, marks it as trusted and enables external subagents. The next command downloads Powertools, applies the patch and runs its tests. If a patch attempt already failed, preserve and rename the failed `agy-powertools` checkout under `$(npm root -g)/codex-for-agy/` before retrying the versioned step. An existing checkout takes the rebase path and can miss the patch.
+
+**3. Check the results and restart Antigravity**
+
+Look for `OK` next to `App Server`, `Companion Plugin` and `Agy Powertools`. Confirm both `Powertools Flags` are `true` and no login is required. Fully quit and reopen Antigravity.
+
+## Upgrades and other installation methods
+
+**Codex Marketplace** · Run the following commands for a GitHub source. For a local source, update your checkout and skip the first command.
+
+```sh
 codex plugin marketplace upgrade agy-codex-bridge
 codex plugin add agy-for-codex@agy-codex-bridge
 ```
 
-#### Optional global npm installation
-
-```bash
-npm install -g https://github.com/Nefelibata-D/Agy-Codex-Bridge/releases/latest/download/agy-for-codex-latest.tgz
-agy-for-codex setup
-agy-for-codex doctor
-```
-
-`setup` performs:
-- Registers `[mcp_servers.agy_for_codex]` in `~/.codex/config.toml`
-- Installs the Codex skill at `~/.codex/skills/agy-for-codex/SKILL.md`
-- Creates a native launcher shortcut (`ChatGPT (cdp)` on Windows, `Codex (Gemini)` on macOS/Linux) with `--remote-debugging-port=9229`
-
-### 2. Antigravity → Codex (`codex-for-agy`)
-
-```bash
-npm install -g https://github.com/Nefelibata-D/Agy-Codex-Bridge/releases/latest/download/codex-for-agy-latest.tgz
-codex-for-agy install
-codex-for-agy setup
-```
-
-`install` performs:
-- Installs the companion plugin to `~/.gemini/config/plugins/agy-powertools-mods-codex-appserver`
-- Clones and patches `Agy Powertools`, registering a `local-fork.json` rebase hook (pass `--plugin-only` to skip Powertools)
-
-Restart Antigravity after installation.
-
-## CLI Reference
-
-### `agy-for-codex`
-
-```bash
-agy-for-codex setup [--no-shortcut]     # Register MCP, skill, and OS launcher shortcut
-agy-for-codex launch [--restart]        # Launch Codex with CDP enabled. MCP manages the broker.
-agy-for-codex doctor                    # Verify environment, paths, config, and ports
-agy-for-codex uninstall [--purge]       # Remove config and shortcut (--purge deletes state dir)
-```
-
-### `codex-for-agy`
-
-```bash
-codex-for-agy install [--plugin-only]   # Install companion plugin and Powertools patch
-codex-for-agy doctor                    # Check Codex, authentication, the companion plugin and Powertools
-codex-for-agy update                    # Sync upstream Agy Powertools and replay patch
-codex-for-agy uninstall [--with-powertools]
-```
+- **Migration** · Finish outstanding tasks and exit the old broker. If npm registered a global MCP server, run `agy-for-codex uninstall` before installing the Marketplace version. Recreate the sidebar launcher once if you use it. See [sidebar refresh details in Chinese](./agy-for-codex/README.md#升级和侧栏刷新).
+- **Gemini → Codex** · Run `codex-for-agy update --check` to check for a new release. The split installation above skips the automatic patch replay hook. Keep Powertools on the tested version until a compatible patch is available. Running `codex-for-agy update` can pull upstream even when the bridge is up to date. [Details in Chinese](./codex-for-agy/README.md)
+- [Local source and global npm alternatives for Codex → Gemini in Chinese](./agy-for-codex/README.md#其他安装方式)
 
 ## Capabilities
 
@@ -108,18 +94,11 @@ codex-for-agy uninstall [--with-powertools]
 - **Direct Adapter**: Connects Antigravity directly to local `codex app-server` via `mod:codex-appserver` with zero wrapper overhead.
 - **Streaming & Session Control**: Supports CDP WebSocket streaming, mid-flight `turn/steer`, multi-turn `thread/resume`, and cascade thread deletion.
 
-## Agent Install Prompt
+## Agent install prompt
 
-For terminal-capable AI agents (Antigravity / Codex / Claude Code):
+Choose the direction you need and send this prompt to an assistant with terminal access.
 
-```text
-Install and configure https://github.com/Nefelibata-D/Agy-Codex-Bridge for the current OS:
-1. Verify Node.js (>=22), codex, agy, and git availability.
-2. Confirm which package(s) to install: agy-for-codex, codex-for-agy, or both.
-3. For agy-for-codex, check codex plugin marketplace list. If agy-codex-bridge is missing, run codex plugin marketplace add Nefelibata-D/Agy-Codex-Bridge. Then run codex plugin add agy-for-codex@agy-codex-bridge. Skip global MCP registration.
-4. For codex-for-agy: run npm install -g https://github.com/Nefelibata-D/Agy-Codex-Bridge/releases/latest/download/codex-for-agy-latest.tgz && codex-for-agy install && codex-for-agy setup.
-5. Do not modify application installation binaries (WindowsApps / .app / app.asar). Report diagnostic output when done.
-```
+> Follow the README at https://github.com/Nefelibata-D/Agy-Codex-Bridge to install “Codex → Gemini” or “Gemini → Codex”. Check existing installations and prerequisites first. Skip adding a marketplace that is already registered. Follow the version requirements for the chosen direction and run its diagnostics. Leave sign-in to me. Preserve sessions and client files, then report actual versions and any checks that failed.
 
 ## Directories & Environment Variables
 
