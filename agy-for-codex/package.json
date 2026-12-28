@@ -36,7 +36,7 @@
     "scripts/setup.mjs",
     "scripts/updater.mjs",
     "rules/AGENTS.md",
-    "skills/agy-for-codex/SKILL.md",
+    "skills/",
     "ui/dist/",
     "README.md"
   ],

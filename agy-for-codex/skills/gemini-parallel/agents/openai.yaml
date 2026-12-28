@@ -1,0 +1,6 @@
+interface:
+  display_name: "Gemini Parallel"
+  short_description: "Fan out parallel Gemini subagents and coordinate via agy_wait"
+  icon_small: "./assets/gemini-parallel.svg"
+  icon_large: "./assets/gemini-parallel.svg"
+  default_prompt: "Launch parallel Gemini subagents to investigate independent modules and synthesize their findings."

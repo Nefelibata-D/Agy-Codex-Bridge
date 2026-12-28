@@ -1,0 +1,6 @@
+interface:
+  display_name: "Gemini Subagent"
+  short_description: "Delegate coding, debugging, and multi-turn tasks to local Gemini"
+  icon_small: "./assets/gemini-subagent.svg"
+  icon_large: "./assets/gemini-subagent.svg"
+  default_prompt: "Delegate this task to a local Gemini subagent via agy_run and supervise its progress."
