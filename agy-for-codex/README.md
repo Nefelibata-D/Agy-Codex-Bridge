@@ -34,6 +34,8 @@ codex plugin list --marketplace agy-codex-bridge
 
 ## 使用技能
 
+侧栏新任务默认使用当前 Codex 会话的项目目录。悬停在项目名上可查看完整路径。手动选择只作用于当前草稿，切换项目或会话后会重置。未识别到目录时，请先打开项目或在下拉框中选择目录。续聊沿用原任务的工作目录。
+
 Codex 自动启动 MCP 服务。使用侧栏时，可在右侧「打开」入口和「摘要」抽屉中查看任务。会话记录保存在用户状态目录，升级插件时保留。删除任务前请确认范围，侧栏支持级联清理关联的 CLI 会话。
 
 | 需求 | 技能 |
@@ -127,7 +129,8 @@ codex plugin add agy-for-codex@agy-codex-bridge
 - `AGY_BIN`：手动指定 `agy` CLI 路径
 - `AGY_FOR_CODEX_AUTO_SHORTCUT` 设为 `1` 时允许 MCP 启动时自动创建或更新快捷方式。默认不自动创建，设为 `0` 时也禁用引导的 `--shortcut-only` 操作。全局 npm 安装使用 `setup --no-shortcut` 跳过快捷方式。
 - `AGY_FOR_CODEX_STATE_DIR`：自定义状态目录
-- `AGY_FOR_CODEX_PROJECTS`：额外项目目录列表（用系统路径分隔符 `;` 或 `:` 分隔）
+- `AGY_DEFAULT_CWD`：未检测到当前会话目录时使用的项目绝对路径
+- `AGY_FOR_CODEX_PROJECTS`：在侧栏中额外列出的项目绝对路径（Windows 用 `;` 分隔，macOS 和 Linux 用 `:` 分隔）
 - `CODEX_CDP_PORT`（默认 `9229`） / `AGY_CODEX_BROKER_PORT`（默认 `18929`）
 
 ---

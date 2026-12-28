@@ -48,6 +48,24 @@ export function getCodexConfigPath() {
   return path.join(codexHome, 'config.toml');
 }
 
+// Marketplace versions are siblings. Exclude the entire installation, including
+// older versions recorded in task history, without filtering by folder name.
+export function projectDirectory(value) {
+  if (typeof value !== 'string' || !path.isAbsolute(value)) return '';
+  const dir = path.resolve(value);
+  const cache = path.join(path.dirname(getCodexConfigPath()), 'plugins', 'cache', 'agy-codex-bridge', 'agy-for-codex');
+  for (const root of [PKG_ROOT, cache]) {
+    const rel = path.relative(root, dir);
+    if (!rel || (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep))) return '';
+  }
+  try {
+    return fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory() ? dir : '';
+  } catch (err) {
+    if (['EACCES', 'EPERM', 'ENOTDIR'].includes(err.code)) return '';
+    throw err;
+  }
+}
+
 export function getAgyCliDir() {
   const geminiHome = process.env.GEMINI_HOME
     ? path.resolve(process.env.GEMINI_HOME)

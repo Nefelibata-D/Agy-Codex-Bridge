@@ -1,6 +1,6 @@
 {
   "name": "codex-for-agy",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "license": "MIT",
   "type": "module",
   "description": "Zero-dependency Antigravity (Gemini) -> OpenAI Codex app-server bridge & Agy Powertools companion adapter.",
@@ -22,9 +22,6 @@
     "patches/",
     "skills/",
     "rules/",
-    "ui/",
-    "hooks.json",
-    "mcp_config.json",
     "plugin.json",
     "subagent-adapter.json"
   ],

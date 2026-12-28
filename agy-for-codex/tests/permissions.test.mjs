@@ -1,17 +1,55 @@
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { after, test } from 'node:test';
 
 const dir = mkdtempSync(join(tmpdir(), 'agy-permissions-'));
 process.env.AGY_FOR_CODEX_STATE_DIR = dir;
 process.env.AGY_BIN = 'mock-acp-only';
 const { AgyAcpManager } = await import('../scripts/agy-acp.mjs');
+const { PKG_ROOT } = await import('../scripts/paths.mjs');
 after(() => rmSync(dir, { recursive: true, force: true }));
+
+test('sidebar projects follow the active workspace and exclude installed versions, including history', (t) => {
+  const { manager } = fixture(t);
+  const cache = join(dir, 'plugins', 'cache', 'agy-codex-bridge', 'agy-for-codex', '1.1.0');
+  const project = join(dir, 'work', '1.1.0');
+  const other = join(dir, 'other');
+  for (const path of [cache, project, other]) mkdirSync(path, { recursive: true });
+  const env = { CODEX_HOME: dir, AGY_FOR_CODEX_PROJECTS: [cache, project].join(delimiter) };
+  for (const [key, value] of Object.entries(env)) {
+    const old = process.env[key];
+    t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
+    process.env[key] = value;
+  }
+  manager.tasks.set('old', { id: 'old', cwd: cache, status: 'completed', timeline: [] });
+  const initial = manager.getSnapshot();
+  assert.equal(initial.defaultCwd, '');
+  assert.deepEqual(initial.projects, [project]);
+  assert.equal(initial.tasks[0].cwd, cache);
+  assert.equal(manager.getSnapshot(PKG_ROOT).defaultCwd, '');
+  assert.equal(manager.getSnapshot(project).defaultCwd, project);
+  const switched = manager.getSnapshot(other);
+  assert.equal(switched.defaultCwd, other);
+  assert.deepEqual(switched.projects, [other, project]);
+  assert.equal(manager.getSnapshot('').defaultCwd, '');
+});
+
+test('new sidebar tasks require a real workspace and send the chosen cwd to ACP', async (t) => {
+  const { manager, messages } = fixture(t);
+  const start = (cwd) => manager.startTask({ source: 'ui', prompt: 'test', cwd });
+  for (const cwd of [undefined, '.', PKG_ROOT, join(PKG_ROOT, 'scripts'), join(dir, 'missing')]) {
+    await assert.rejects(start(cwd), /project directory/);
+  }
+  assert.equal(messages.length, 0);
+  const task = await start(dir);
+  assert.equal(task.cwd, dir);
+  assert.equal(messages.find((m) => m.method === 'session/new').params.cwd, dir);
+});
 
 // Exercise the real JSON-RPC client, replacing only the child process.
 function fixture(t, { session = {}, rpc = {} } = {}) {

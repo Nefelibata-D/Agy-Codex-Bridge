@@ -8,6 +8,7 @@
  */
 
 import { execFileSync, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -24,6 +25,7 @@ function parseArgs(argv) {
     force: false,
     selfOnly: false,
     powertoolsOnly: false,
+    withPowertools: false,
     home: os.homedir()
   };
   for (let i = 0; i < argv.length; i++) {
@@ -33,9 +35,53 @@ function parseArgs(argv) {
     else if (a === '--force') out.force = true;
     else if (a === '--self-only') out.selfOnly = true;
     else if (a === '--powertools-only') out.powertoolsOnly = true;
+    else if (a === '--with-powertools') out.withPowertools = true;
     else if (a === '--home' && i + 1 < argv.length) out.home = path.resolve(argv[++i]);
   }
   return out;
+}
+
+function computePatchSha256(rootDir) {
+  try {
+    return crypto
+      .createHash('sha256')
+      .update(fs.readFileSync(path.join(rootDir, 'patches', 'agy-powertools.patch')))
+      .digest('hex');
+  } catch {
+    return '';
+  }
+}
+
+function readInstalledPatchSha256(home) {
+  try {
+    const statePath = path.join(
+      home,
+      '.gemini',
+      'antigravity',
+      'plugin_data',
+      'agy-powertools',
+      'codex-bridge-patch-state.json'
+    );
+    const parsed = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    return typeof parsed?.patchSha256 === 'string' ? parsed.patchSha256 : '';
+  } catch {
+    return '';
+  }
+}
+
+function isPowertoolsInstalled(home) {
+  return fs.existsSync(path.join(home, '.gemini', 'config', 'plugins', 'agy-powertools', 'plugin.json'));
+}
+
+function resolveGlobalPackageRoot() {
+  try {
+    const npmRoot = runNpm(['root', '-g']).toString('utf8').trim();
+    if (npmRoot) {
+      const candidate = path.join(npmRoot, 'codex-for-agy');
+      if (fs.existsSync(path.join(candidate, 'package.json'))) return candidate;
+    }
+  } catch {}
+  return BRIDGE_ROOT;
 }
 
 function getPackageMeta() {
@@ -112,75 +158,99 @@ async function checkLatestRelease() {
 async function applySelfUpdate(info, opts) {
   const isGitCheckout =
     fs.existsSync(path.join(BRIDGE_ROOT, '..', '.git')) || fs.existsSync(path.join(BRIDGE_ROOT, '.git'));
+  const beforePatchSha = readInstalledPatchSha256(opts.home) || computePatchSha256(BRIDGE_ROOT);
+  let updatedRoot = BRIDGE_ROOT;
+  let mode = 'npm';
+  let currentVersion = info.latestVersion;
 
   if (isGitCheckout) {
+    mode = 'git';
     const gitRoot = fs.existsSync(path.join(BRIDGE_ROOT, '.git'))
       ? BRIDGE_ROOT
       : path.resolve(BRIDGE_ROOT, '..');
     execFileSync('git', ['-C', gitRoot, 'pull', '--rebase'], { stdio: 'pipe', windowsHide: true });
     const installRes = spawnSync(
       process.execPath,
-      [path.join(BRIDGE_ROOT, 'scripts', 'install.mjs'), '--home', opts.home],
+      [path.join(BRIDGE_ROOT, 'scripts', 'install.mjs'), '--plugin-only', '--home', opts.home],
       { cwd: BRIDGE_ROOT, stdio: opts.json ? 'pipe' : 'inherit', windowsHide: true }
     );
     if (installRes.status !== 0) {
-      throw new Error(`codex-for-agy install failed (exit ${installRes.status})`);
+      throw new Error(`codex-for-agy install --plugin-only failed (exit ${installRes.status})`);
     }
-    const nextVersion = getPackageMeta().version || info.latestVersion;
-    return {
-      ok: true,
-      updated: true,
-      mode: 'git',
-      currentVersion: nextVersion,
-      latestVersion: info.latestVersion,
-      restartRequired: true
-    };
-  }
-
-  const res = await fetch(info.downloadUrl, { signal: AbortSignal.timeout(60000) });
-  if (!res.ok) throw new Error(`Download failed: HTTP ${res.status}`);
-  const buf = Buffer.from(await res.arrayBuffer());
-  const tmpTgz = path.join(os.tmpdir(), `codex-for-agy-${Date.now()}.tgz`);
-  fs.writeFileSync(tmpTgz, buf);
-  try {
-    runNpm(['install', '-g', tmpTgz]);
-  } finally {
+    currentVersion = getPackageMeta().version || info.latestVersion;
+  } else {
+    const res = await fetch(info.downloadUrl, { signal: AbortSignal.timeout(60000) });
+    if (!res.ok) throw new Error(`Download failed: HTTP ${res.status}`);
+    const buf = Buffer.from(await res.arrayBuffer());
+    const tmpTgz = path.join(os.tmpdir(), `codex-for-agy-${Date.now()}.tgz`);
+    fs.writeFileSync(tmpTgz, buf);
     try {
-      fs.unlinkSync(tmpTgz);
-    } catch {}
+      runNpm(['install', '-g', tmpTgz]);
+    } finally {
+      try {
+        fs.unlinkSync(tmpTgz);
+      } catch {}
+    }
+
+    const cliCmd = process.platform === 'win32' ? (process.env.ComSpec || 'cmd.exe') : 'codex-for-agy';
+    const cliArgs =
+      process.platform === 'win32'
+        ? ['/d', '/s', '/c', 'codex-for-agy', 'install', '--plugin-only', '--home', opts.home]
+        : ['install', '--plugin-only', '--home', opts.home];
+    const installRes = spawnSync(cliCmd, cliArgs, {
+      stdio: opts.json ? 'pipe' : 'inherit',
+      windowsHide: true
+    });
+    if (installRes.status !== 0) {
+      throw new Error(`codex-for-agy install --plugin-only failed (exit ${installRes.status})`);
+    }
+    updatedRoot = resolveGlobalPackageRoot();
   }
 
-  const cliCmd = process.platform === 'win32' ? (process.env.ComSpec || 'cmd.exe') : 'codex-for-agy';
-  const cliArgs =
-    process.platform === 'win32'
-      ? ['/d', '/s', '/c', 'codex-for-agy', 'install', '--home', opts.home]
-      : ['install', '--home', opts.home];
-  const installRes = spawnSync(cliCmd, cliArgs, {
-    stdio: opts.json ? 'pipe' : 'inherit',
-    windowsHide: true
-  });
-  if (installRes.status !== 0) {
-    throw new Error(`codex-for-agy install failed (exit ${installRes.status})`);
+  const afterPatchSha = computePatchSha256(updatedRoot);
+  const patchChanged = Boolean(afterPatchSha && beforePatchSha && afterPatchSha !== beforePatchSha);
+  let powertoolsUpdated = false;
+  let powertoolsError = '';
+
+  if (!opts.selfOnly && (opts.withPowertools || (patchChanged && isPowertoolsInstalled(opts.home)))) {
+    if (!opts.json) {
+      console.log('\n==> 检测到 Powertools 补丁有更新，正在重新应用补丁…');
+    }
+    try {
+      runPowertoolsUpdate(opts, updatedRoot);
+      powertoolsUpdated = true;
+    } catch (err) {
+      powertoolsError = err instanceof Error ? err.message : String(err);
+      if (!opts.json) {
+        console.warn(`\n[警告] 伴生插件已更新至 v${currentVersion}，但 Powertools 补丁重放已中止（现有 Powertools 未受影响）：\n${powertoolsError}`);
+      }
+    }
+  } else if (!opts.json) {
+    console.log('\nPowertools 补丁未变化，已跳过 Powertools 更新。');
   }
 
   return {
     ok: true,
     updated: true,
-    mode: 'npm',
-    currentVersion: info.latestVersion,
+    mode,
+    currentVersion,
     latestVersion: info.latestVersion,
+    patchChanged,
+    powertoolsUpdated,
+    ...(powertoolsError ? { powertoolsError } : {}),
     restartRequired: true
   };
 }
 
-function runPowertoolsUpdate(opts) {
+function runPowertoolsUpdate(opts, rootDir = BRIDGE_ROOT) {
   const res = spawnSync(
     process.execPath,
-    [path.join(BRIDGE_ROOT, 'scripts', 'update-powertools.mjs'), '--home', opts.home],
-    { cwd: BRIDGE_ROOT, stdio: opts.json ? 'pipe' : 'inherit', windowsHide: true }
+    [path.join(rootDir, 'scripts', 'update-powertools.mjs'), '--home', opts.home],
+    { cwd: rootDir, stdio: opts.json ? 'pipe' : 'inherit', windowsHide: true }
   );
   if (res.status !== 0) {
-    throw new Error(`update-powertools failed (exit ${res.status})`);
+    const detail = opts.json ? String(res.stderr || res.stdout || '').trim() : '';
+    throw new Error(detail || `update-powertools failed (exit ${res.status})`);
   }
 }
 
@@ -218,11 +288,13 @@ async function main() {
     return;
   }
 
-  if (!opts.selfOnly) {
+  if (opts.withPowertools && !opts.selfOnly) {
     if (!opts.json) {
-      console.log(`codex-for-agy 已是最新 (v${info.currentVersion})，继续检查上游 Agy Powertools 更新…`);
+      console.log(`codex-for-agy 已是最新 (v${info.currentVersion})，正在检查上游 Agy Powertools 更新…`);
     }
     runPowertoolsUpdate(opts);
+  } else if (!opts.json) {
+    console.log(`codex-for-agy 已是最新版本 (v${info.currentVersion})。如需单独检查/更新 Agy Powertools，请运行 codex-for-agy update --powertools-only`);
   }
   if (opts.json) {
     process.stdout.write(`${JSON.stringify({ ...info, updated: false })}\n`);

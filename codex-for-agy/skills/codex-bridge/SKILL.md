@@ -4,7 +4,7 @@ description: >-
   Bridge Antigravity to local OpenAI Codex via `codex app-server` (JSON-RPC 2.0),
   registered as a Powertools Companion Subagent Adapter (`mod:codex-appserver`)
   with direct MCP execution (`external_worker_run`, `external_steer_worker`,
-  `external_wait_workers`) plus CLI/Dashboard for `review`, `adversarial-review`,
+  `external_wait_workers`) plus CLI for `review`, `adversarial-review`,
   `delete`, `threads`, and `transfer`.
 ---
 
@@ -71,7 +71,7 @@ node "${PLUGIN_ROOT}/scripts/codex-bridge.mjs" <command> [options] [args...]
 ## 3. Project Alignment & Safety
 
 - Subdirectories inside a registered Codex project are automatically aligned to that project's canonical root path; unregistered directories run cleanly against the workspace root (set `CODEX_BRIDGE_STRICT_PROJECT=1` to enforce strict project-only blocking).
-- Read-only runs may execute concurrently; concurrent `--write` CLI runs trigger `PreToolUse` (`hooks.json`) confirmation.
+- Read-only runs may execute concurrently; avoid launching overlapping write runs against the same files.
 - After `review` / `adversarial-review`, present findings ordered by severity with file paths and line numbers, then wait for the user to confirm before applying fixes.
 
 ## 4. Troubleshooting & Logs

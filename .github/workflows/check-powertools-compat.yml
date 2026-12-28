@@ -1,0 +1,148 @@
+name: Check Powertools Compatibility
+
+on:
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check-compat:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Agy-Codex-Bridge
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Test agy-powertools.patch against upstream main
+        id: compat
+        shell: bash
+        run: |
+          set -uo pipefail
+          UPSTREAM_DIR="$RUNNER_TEMP/agy-powertools"
+          PATCH_FILE="$GITHUB_WORKSPACE/codex-for-agy/patches/agy-powertools.patch"
+          LOG_FILE="$RUNNER_TEMP/compat.log"
+          : > "$LOG_FILE"
+
+          git clone https://github.com/WhiteBr1ck/agy-powertools.git "$UPSTREAM_DIR" >> "$LOG_FILE" 2>&1
+          UPSTREAM_SHA=$(git -C "$UPSTREAM_DIR" rev-parse HEAD)
+          UPSTREAM_SHORT=$(git -C "$UPSTREAM_DIR" rev-parse --short HEAD)
+          UPSTREAM_VER=$(node -p "require('$UPSTREAM_DIR/plugin.json').version" 2>/dev/null || echo "unknown")
+
+          echo "upstream_sha=$UPSTREAM_SHA" >> "$GITHUB_OUTPUT"
+          echo "upstream_short=$UPSTREAM_SHORT" >> "$GITHUB_OUTPUT"
+          echo "upstream_ver=$UPSTREAM_VER" >> "$GITHUB_OUTPUT"
+
+          FAILED_STAGE=""
+
+          if ! git -C "$UPSTREAM_DIR" apply --3way --whitespace=nowarn "$PATCH_FILE" >> "$LOG_FILE" 2>&1; then
+            FAILED_STAGE="git apply"
+          fi
+
+          if [ -z "$FAILED_STAGE" ]; then
+            for rel in \
+              lib/companion-mods.mjs \
+              lib/companion-adapter-bridge.mjs \
+              lib/external-agent.mjs \
+              lib/native-host.mjs \
+              lib/native-ui.js \
+              lib/native-panels.js \
+              lib/update-manager.mjs \
+              scripts/external-agent-mcp.mjs; do
+              if ! node --check "$UPSTREAM_DIR/$rel" >> "$LOG_FILE" 2>&1; then
+                FAILED_STAGE="node --check ($rel)"
+                break
+              fi
+            done
+          fi
+
+          if [ -z "$FAILED_STAGE" ]; then
+            if ! (cd "$UPSTREAM_DIR" && node --test tests/companion-adapter.test.mjs tests/companion-mods.test.mjs tests/external-parent-message.test.mjs) >> "$LOG_FILE" 2>&1; then
+              FAILED_STAGE="node --test"
+            fi
+          fi
+
+          if [ -n "$FAILED_STAGE" ]; then
+            echo "status=failed" >> "$GITHUB_OUTPUT"
+            echo "failed_stage=$FAILED_STAGE" >> "$GITHUB_OUTPUT"
+            echo "::error::Powertools compatibility check failed at $FAILED_STAGE (upstream v$UPSTREAM_VER @ $UPSTREAM_SHORT)"
+            tail -n 80 "$LOG_FILE"
+          else
+            echo "status=ok" >> "$GITHUB_OUTPUT"
+            echo "Compatible with WhiteBr1ck/agy-powertools v$UPSTREAM_VER ($UPSTREAM_SHORT)."
+          fi
+
+      - name: Notify via GitHub Issue on incompatibility
+        if: steps.compat.outputs.status == 'failed'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('node:fs');
+            const ver = '${{ steps.compat.outputs.upstream_ver }}';
+            const sha = '${{ steps.compat.outputs.upstream_sha }}';
+            const shortSha = '${{ steps.compat.outputs.upstream_short }}';
+            const stage = '${{ steps.compat.outputs.failed_stage }}';
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const logPath = `${process.env.RUNNER_TEMP}/compat.log`;
+            const rawLog = fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8') : '';
+            const tail = rawLog.split('\n').slice(-60).join('\n').slice(-6000);
+
+            const titlePrefix = '[Powertools Compat]';
+            const title = `${titlePrefix} 上游 v${ver} (${shortSha}) 与 agy-powertools.patch 不兼容`;
+            const body = [
+              `定时兼容性巡检发现 \`codex-for-agy/patches/agy-powertools.patch\` 无法在最新上游 \`WhiteBr1ck/agy-powertools\` 上通过验证。`,
+              '',
+              `- **上游版本**：\`v${ver}\` ([${shortSha}](https://github.com/WhiteBr1ck/agy-powertools/commit/${sha}))`,
+              `- **失败阶段**：\`${stage}\``,
+              `- **工作流日志**：[查看 Action Run](${runUrl})`,
+              '',
+              '<details>',
+              '<summary>错误输出（末尾 60 行）</summary>',
+              '',
+              '```text',
+              tail,
+              '```',
+              '</details>'
+            ].join('\n');
+
+            const issues = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              per_page: 50
+            });
+            const existing = issues.data.find((i) => !i.pull_request && i.title.startsWith(titlePrefix));
+
+            if (existing) {
+              if (!existing.body || !existing.body.includes(shortSha)) {
+                await github.rest.issues.update({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: existing.number,
+                  title,
+                  body
+                });
+                await github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: existing.number,
+                  body: `上游已更新至 \`v${ver}\` ([${shortSha}](https://github.com/WhiteBr1ck/agy-powertools/commit/${sha}))，补丁仍在 \`${stage}\` 阶段失败。[查看日志](${runUrl})`
+                });
+              }
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                body
+              });
+            }
+
+            core.setFailed(`Incompatible with WhiteBr1ck/agy-powertools v${ver} (${shortSha}) at ${stage}`);

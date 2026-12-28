@@ -1,8 +1,8 @@
 diff --git a/lib/codex-bridge.mjs b/lib/codex-bridge.mjs
-index 6485d63..97de88d 100644
+index 6b15701..6216c53 100644
 --- a/lib/codex-bridge.mjs
 +++ b/lib/codex-bridge.mjs
-@@ -2019,7 +2019,7 @@ export async function runCodexExec({
+@@ -2020,7 +2020,7 @@ export async function runCodexExec({
    images = [],
    ephemeral = false,
    sessionId = '',
@@ -12,13 +12,13 @@ index 6485d63..97de88d 100644
    signal,
    onStepUpdate,
 diff --git a/lib/companion-adapter-bridge.mjs b/lib/companion-adapter-bridge.mjs
-index 846e864..d9d2ca0 100644
+index 722bec9..1e37579 100644
 --- a/lib/companion-adapter-bridge.mjs
 +++ b/lib/companion-adapter-bridge.mjs
 @@ -11,7 +11,7 @@ import { manageWorkerTermination } from './worker-process.mjs';
  export const COMPANION_PROTOCOL_VERSION = 1;
  export const COMPANION_PROBE_CACHE_TTL_MS = 60_000;
- export const COMPANION_PROBE_TIMEOUT_MS = 4_000;
+ export const COMPANION_PROBE_TIMEOUT_MS = 10_000;
 -export const COMPANION_DEFAULT_IDLE_TIMEOUT_MS = 300_000;
 +export const COMPANION_DEFAULT_IDLE_TIMEOUT_MS = 900_000;
  export const COMPANION_MAX_NDJSON_LINE = 4 * 1024 * 1024;
@@ -1787,7 +1787,7 @@ index 152b485..a1c87ec 100644
          h('div',{className:'pt-mod-pop-note'},text('第三方插件，安装前请先审阅仓库源码。','Third-party plugin. Review source before installing.')));
  
 diff --git a/lib/native-ui.js b/lib/native-ui.js
-index 3ab3c66..fbdd0b8 100644
+index 172d07c..49f2419 100644
 --- a/lib/native-ui.js
 +++ b/lib/native-ui.js
 @@ -1751,6 +1751,8 @@

@@ -566,6 +566,7 @@ function useOutsideClose(open: boolean, onClose: () => void) {
 function InlinePicker({
   triggerClass,
   label,
+  title,
   options,
   value,
   onChange,
@@ -573,7 +574,8 @@ function InlinePicker({
 }: {
   triggerClass: string;
   label: string;
-  options: Array<{ value: string; label: string }>;
+  title?: string;
+  options: Array<{ value: string; label: string; title?: string }>;
   value: string;
   onChange: (v: string) => void;
   align?: 'left' | 'right';
@@ -582,7 +584,7 @@ function InlinePicker({
   const ref = useOutsideClose(open, () => setOpen(false));
   return (
     <div ref={ref} className="pt-subws-pop-anchor">
-      <button type="button" className={triggerClass} onClick={() => setOpen((v) => !v)}>
+      <button type="button" className={triggerClass} title={title} onClick={() => setOpen((v) => !v)}>
         <span>{label}</span>
       </button>
       {open && (
@@ -590,6 +592,7 @@ function InlinePicker({
           {options.map((opt) => (
             <button
               key={opt.value}
+              title={opt.title}
               type="button"
               className="pt-subws-menu-item"
               data-active={opt.value === value ? 'true' : 'false'}
@@ -1427,16 +1430,11 @@ export default function App() {
 
   const [view, setView] = useState<'detail' | 'list' | 'logs' | 'history'>('detail');
   const [scope, setScope] = useState<'current' | 'all'>('current');
-  const [activeConv, setActiveConv] = useState<{ id: string | null; title: string; cwd?: string; project?: string }>({
-    id: null,
-    title: '',
-    cwd: '',
-    project: ''
-  });
+  const activeConv: NonNullable<Snapshot['activeConversation']> = snap.activeConversation ?? { id: null, title: '' };
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [draftMode, setDraftMode] = useState(false);
   const [prompt, setPrompt] = useState('');
-  const [cwd, setCwd] = useState('');
+  const [chosenCwd, setChosenCwd] = useState('');
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState('high');
   const [mode, setMode] = useState('default');
@@ -1472,26 +1470,6 @@ export default function App() {
         setScrollBottomNonce((n) => n + 1);
       }
     };
-    const onActiveConv = (ev: Event) => {
-      const detail = (ev as CustomEvent).detail;
-      if (detail && ('id' in detail || 'cwd' in detail)) {
-        const nextCwd = String(detail.cwd || '');
-        const nextProject = String(detail.project || '');
-        setActiveConv((prev) => {
-          const prevKey = normalizeProjectKey(prev.cwd) || (prev.project || '').trim().toLowerCase();
-          const nextKey = normalizeProjectKey(nextCwd) || nextProject.trim().toLowerCase();
-          if (prevKey && nextKey && prevKey !== nextKey) {
-            setSelectedTaskId(null);
-          }
-          return {
-            id: detail.id || null,
-            title: detail.title || '',
-            cwd: nextCwd,
-            project: nextProject
-          };
-        });
-      }
-    };
     const onFileUnsupported = () => {
       setNotice(STRINGS[locale].fileNotSupported);
       if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
@@ -1502,31 +1480,26 @@ export default function App() {
       if (target) api('/open-external', 'POST', { target }).catch(() => {});
     };
     window.addEventListener('agy-select-task', onSelect);
-    window.addEventListener('agy-active-conv', onActiveConv);
     window.addEventListener('agy-file-unsupported', onFileUnsupported);
     window.addEventListener('agy-open-external', onOpenExternal);
     return () => {
       window.removeEventListener('agy-select-task', onSelect);
-      window.removeEventListener('agy-active-conv', onActiveConv);
       window.removeEventListener('agy-file-unsupported', onFileUnsupported);
       window.removeEventListener('agy-open-external', onOpenExternal);
     };
   }, [locale]);
 
   useEffect(() => {
+    // The host publishes the conversation and its validated directories together.
+    let previous: Snapshot['activeConversation'];
     const applySnap = (next: Snapshot) => {
-      setSnap(next);
-      if (next.activeConversation) {
-        setActiveConv((prev) =>
-          prev.id === next.activeConversation!.id &&
-          prev.title === next.activeConversation!.title &&
-          (prev.cwd || '') === (next.activeConversation!.cwd || '') &&
-          (prev.project || '') === (next.activeConversation!.project || '')
-            ? prev
-            : next.activeConversation!
-        );
+      const current = next.activeConversation;
+      if (previous?.id !== current?.id || previous?.cwd !== current?.cwd) {
+        setChosenCwd('');
+        setSelectedTaskId(null);
       }
-      setCwd((prev) => prev || next.defaultCwd || '');
+      previous = current;
+      setSnap(next);
       setModel((prev) => prev || next.currentModelId || next.availableModels[0]?.modelId || '');
     };
     const sub = (window as unknown as { __agySubscribeSnapshot?: (fn: (s: Snapshot) => void) => () => void }).__agySubscribeSnapshot;
@@ -1646,7 +1619,8 @@ export default function App() {
   const activeFamily = stripEffortSuffix(activeModelRawName) || 'Gemini Neon';
   const activeEffort = currentTask?.thoughtLevel || parseEffortFromModel(activeModelId) || effort || 'high';
   const activeMode = currentTask?.mode || mode || 'default';
-  const activeCwd = currentTask?.cwd || cwd || snap.defaultCwd || '';
+  const activeCwd = currentTask ? currentTask.cwd : chosenCwd || snap.defaultCwd;
+  const needsProject = !currentTask && !snap.projects.includes(activeCwd);
   const effortLabel = effortOptions.find((e) => e.value === activeEffort)?.label || activeEffort;
 
   const contextSize = currentTask?.contextSize || 1048576;
@@ -1689,6 +1663,10 @@ export default function App() {
   async function handleSend() {
     const text = prompt.trim();
     if (!text || sending) return;
+    if (needsProject) {
+      setActionError(dict.selectProject);
+      return;
+    }
     setActionError('');
     setSending(true);
     try {
@@ -1700,6 +1678,7 @@ export default function App() {
       const task = await api('/tasks', 'POST', {
         prompt: text,
         cwd: activeCwd || undefined,
+        conversation: currentTask ? undefined : { id: activeConv.id, cwd: activeConv.cwd },
         model: activeModelId || undefined,
         thoughtLevel: activeEffort || undefined,
         mode: currentTask ? undefined : activeMode,
@@ -1741,8 +1720,8 @@ export default function App() {
   }
 
   const projectOptions = useMemo(
-    () => (snap.projects.length ? snap.projects : activeCwd ? [activeCwd] : []).map((p) => ({ value: p, label: baseName(p) })),
-    [snap.projects, activeCwd]
+    () => snap.projects.map((p) => ({ value: p, label: baseName(p), title: p })),
+    [snap.projects]
   );
 
   const modeOptions = useMemo(
@@ -1858,6 +1837,7 @@ export default function App() {
             type="button"
             className="pt-subws-icon-btn"
             onClick={() => {
+              setChosenCwd('');
               setDraftMode(true);
               setView('detail');
             }}
@@ -2446,10 +2426,11 @@ export default function App() {
                   {!currentTask && (
                     <InlinePicker
                       triggerClass="pt-subws-perm-btn"
-                      label={baseName(activeCwd)}
+                      label={needsProject ? dict.selectProject : baseName(activeCwd)}
+                      title={needsProject ? dict.selectProject : activeCwd}
                       options={projectOptions}
                       value={activeCwd}
-                      onChange={setCwd}
+                      onChange={(dir) => { setChosenCwd(dir); setActionError(''); }}
                     />
                   )}
                 </div>
@@ -2621,9 +2602,9 @@ export default function App() {
                     <button
                       type="button"
                       className="pt-subws-send-btn"
-                      disabled={!prompt.trim() || sending}
+                      disabled={!prompt.trim() || sending || needsProject}
                       onClick={handleSend}
-                      title={dict.send}
+                      title={needsProject ? dict.selectProject : dict.send}
                     >
                       {Ico.send}
                     </button>

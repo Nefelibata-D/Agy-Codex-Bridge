@@ -64,6 +64,14 @@
       insertToCodex(body?.text || '');
       return Promise.resolve({ ok: true });
     }
+    // A conversation switch can reach the page before the next broker snapshot.
+    if (apiPath === '/tasks' && method === 'POST' && !body?.taskId) {
+      detectActiveConversation();
+      const shown = body?.conversation;
+      if (shown?.id !== activeConv.id || shown?.cwd !== activeConv.cwd) {
+        return Promise.reject(new Error('Codex project changed. Check the selected project and send again.'));
+      }
+    }
     return new Promise((resolve, reject) => {
       if (typeof window.__agyEmbedAction !== 'function') {
         reject(new Error('CDP bridge unavailable'));
@@ -777,7 +785,7 @@
     let realConvId = null;
     let detectedCwd = '';
     const isAbsPathLike = (v) =>
-      typeof v === 'string' && v.length >= 3 && v.length <= 260 && (/^[A-Za-z]:[\\/]/.test(v) || v.startsWith('/'));
+      typeof v === 'string' && (/^[A-Za-z]:[\\/]/.test(v) || v.startsWith('/') || v.startsWith('\\\\'));
     const readCwd = (cur) => {
       const p = cur?.memoizedProps;
       if (!p || typeof p !== 'object') return '';
@@ -885,7 +893,6 @@
         cwd: detectedCwd,
         project
       }).catch(() => {});
-      window.dispatchEvent(new CustomEvent('agy-active-conv', { detail: activeConv }));
       render();
     }
   }

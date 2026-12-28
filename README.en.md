@@ -55,16 +55,13 @@ Install Antigravity Desktop, **Node.js 22.13 or later**, npm, Git and the Codex 
 
 **2. Install on a fresh system using PowerShell, Bash or Zsh**
 
-> **Compatibility** · The patch shipped with `codex-for-agy` v1.1.0 conflicts with Agy Powertools v2.20.27. Install the companion and the tested Powertools v2.20.26 separately. Stop if any command fails.
-
 ```sh
-npm install -g https://github.com/Nefelibata-D/Agy-Codex-Bridge/releases/download/v1.1.0/codex-for-agy-1.1.0.tgz
-codex-for-agy install --plugin-only
-node "$(npm root -g)/codex-for-agy/scripts/update-powertools.mjs" --version 2.20.26
+npm install -g https://github.com/Nefelibata-D/Agy-Codex-Bridge/releases/latest/download/codex-for-agy-latest.tgz
+codex-for-agy install
 codex-for-agy doctor
 ```
 
-`--plugin-only` registers the Codex adapter, marks it as trusted and enables external subagents. The next command downloads Powertools, applies the patch and runs its tests. If a patch attempt already failed, preserve and rename the failed `agy-powertools` checkout under `$(npm root -g)/codex-for-agy/` before retrying the versioned step. An existing checkout takes the rebase path and can miss the patch.
+`codex-for-agy install` installs the companion plugin, registers and trusts the Codex adapter, fetches Agy Powertools with our patch (verified on `v2.20.27`), and writes the `local-fork.json` replay hook. If an upstream Powertools release is incompatible, installation aborts cleanly without leaving a partial checkout. Pass `--plugin-only` to skip Powertools.
 
 **3. Check the results and restart Antigravity**
 

@@ -58,7 +58,7 @@ function missingUiFiles() {
 }
 
 const manager = new AgyAcpManager({
-  defaultCwd: process.env.AGY_DEFAULT_CWD || process.cwd(),
+  defaultCwd: process.env.AGY_DEFAULT_CWD,
   autoApprove: process.env.AGY_AUTO_APPROVE !== 'false',
   brokerPort: BROKER_PORT
 });
@@ -161,7 +161,7 @@ function resolveParentConversationForTask(body) {
 
 function buildSnapshot() {
   return {
-    ...manager.getSnapshot(),
+    ...manager.getSnapshot(activeConversation.cwd),
     activeConversation,
     pluginVersion: brokerIdentity.version
   };

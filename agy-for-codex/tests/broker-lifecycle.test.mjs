@@ -16,7 +16,7 @@ test('isolated host reinjects the sidebar without reloading Desktop and releases
   const fixture = fileURLToPath(new URL('./fixtures/host-handoff.mjs', import.meta.url));
   const run = spawnSync(process.execPath, [fixture], {
     cwd, windowsHide: true, timeout: 8000, encoding: 'utf8',
-    env: { ...process.env, AGY_FOR_CODEX_STATE_DIR: cwd, GEMINI_HOME: cwd, AGY_BIN: 'fixture-only', CODEX_CDP_PORT: '9229', AGY_CODEX_BROKER_PORT: '18929' }
+    env: { ...process.env, AGY_DEFAULT_CWD: '', AGY_FOR_CODEX_PROJECTS: '', AGY_FOR_CODEX_STATE_DIR: cwd, GEMINI_HOME: cwd, AGY_BIN: 'fixture-only', CODEX_CDP_PORT: '9229', AGY_CODEX_BROKER_PORT: '18929' }
   });
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stdout, /Handoff verified/);

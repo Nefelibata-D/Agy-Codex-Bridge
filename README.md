@@ -55,16 +55,13 @@ codex plugin list --marketplace agy-codex-bridge
 
 **2. 在 PowerShell、Bash 或 Zsh 中全新安装**
 
-> **版本兼容性** · `codex-for-agy` v1.1.0 的补丁与 Agy Powertools v2.20.27 冲突。全新安装时分两步安装伴生插件和已验证的 Powertools v2.20.26。每条命令成功后再执行下一条。
-
 ```sh
-npm install -g https://github.com/Nefelibata-D/Agy-Codex-Bridge/releases/download/v1.1.0/codex-for-agy-1.1.0.tgz
-codex-for-agy install --plugin-only
-node "$(npm root -g)/codex-for-agy/scripts/update-powertools.mjs" --version 2.20.26
+npm install -g https://github.com/Nefelibata-D/Agy-Codex-Bridge/releases/latest/download/codex-for-agy-latest.tgz
+codex-for-agy install
 codex-for-agy doctor
 ```
 
-`--plugin-only` 会注册并信任 Codex 适配器，开启外部子智能体。下一条命令下载 Powertools、应用补丁并运行测试。分步安装不会创建自动重放补丁的钩子，请保留已验证的 Powertools 版本。若之前已遇到补丁冲突，请先看[已有安装和故障排查](./codex-for-agy/README.md#已有安装和故障排查)。
+`codex-for-agy install` 会安装伴生插件、注册并信任 Codex 适配器、拉取 Agy Powertools 并应用补丁（已适配 `v2.20.27`），同时写入 `local-fork.json` 自动重放钩子。若上游版本不兼容，会自动中止并清理临时目录；已装好 Powertools 时可追加 `--plugin-only`。详见[已有安装和故障排查](./codex-for-agy/README.md#已有安装和故障排查)。
 
 **3. 检查结果，重启 Antigravity**
 

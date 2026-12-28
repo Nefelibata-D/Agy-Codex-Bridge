@@ -179,18 +179,8 @@ async function handleProbe() {
   const versionMatch = cli.detail.match(/\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/);
   const version = versionMatch ? versionMatch[0] : cli.detail;
 
-  let models = loadCachedCodexModels();
-  if (models.length === 0) {
-    models = [
-      {
-        model: "gpt-6.3-astra",
-        displayName: "gpt-6.3-astra",
-        supportedEfforts: DEFAULT_EFFORTS,
-        defaultEffort: "medium"
-      }
-    ];
-  }
-  const defaultModel = models[0]?.model || "gpt-6.3-astra";
+  const models = loadCachedCodexModels();
+  const defaultModel = models[0]?.model || "";
   emit({
     available: true,
     version,

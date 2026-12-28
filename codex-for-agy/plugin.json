@@ -1,7 +1,7 @@
 {
   "name": "agy-powertools-mods-codex-appserver",
   "displayName": "Codex App-Server",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "logo": "assets/logo.svg",
   "description": "Delegate coding, debugging, and second-opinion reviews from Antigravity to local OpenAI Codex via codex app-server (JSON-RPC 2.0) with native subagent UI, mid-flight steering, and bidirectional Q&A.",
   "author": {
@@ -10,16 +10,6 @@
   },
   "homepage": "https://github.com/Nefelibata-D/Agy-Codex-Bridge",
   "repository": "https://github.com/Nefelibata-D/Agy-Codex-Bridge",
-  "license": "MIT",
-  "keywords": [
-    "codex",
-    "openai",
-    "app-server",
-    "subagent",
-    "powertools",
-    "review",
-    "bridge"
-  ],
   "suggestedPrompts": [
     "Ask Codex to review my current git diff and flag any bugs or regressions",
     "Delegate this refactoring task to a Codex worker and supervise its progress",

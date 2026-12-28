@@ -64,6 +64,15 @@ try {
   assert.ok(!('key' in info));
   const sidebar = (await request('/snapshot')).body;
   assert.equal(sidebar.pluginVersion, info.version);
+  assert.equal(sidebar.defaultCwd, '');
+  assert.ok(!sidebar.projects.includes(process.cwd()));
+  const cwd = process.env.AGY_FOR_CODEX_STATE_DIR;
+  const payload = JSON.stringify({ path: '/active-conversation', method: 'POST', body: { conversationId: 'test', cwd } });
+  const event = JSON.stringify({ method: 'Runtime.bindingCalled', params: { name: '__agyEmbedAction', payload } });
+  socket.dispatchEvent(new MessageEvent('message', { data: event }));
+  const updated = (await request('/snapshot')).body;
+  assert.equal(updated.defaultCwd, cwd);
+  assert.equal(updated.projects[0], cwd);
   assert.ok(!('updateState' in sidebar));
   for (const action of ['check', 'apply', 'config', 'dismiss', 'simulate']) {
     assert.equal((await request('/update/' + action, {})).status, 404);

@@ -57,6 +57,14 @@ function main() {
     "agy-powertools",
     "local-fork.json"
   );
+  const patchStatePath = path.join(
+    opts.home,
+    ".gemini",
+    "antigravity",
+    "plugin_data",
+    "agy-powertools",
+    "codex-bridge-patch-state.json"
+  );
   const pluginDir = path.join(
     opts.home,
     ".gemini",
@@ -67,6 +75,7 @@ function main() {
 
   console.log(`Codex-Bridge 卸载${opts.dryRun ? "（预览模式）" : ""}:`);
   removePath(localForkPath, "Powertools 自动更新重放钩子 (local-fork.json)", opts.dryRun);
+  removePath(patchStatePath, "Powertools 补丁状态记录 (codex-bridge-patch-state.json)", opts.dryRun);
   removePath(pluginDir, "Codex-Bridge 伴生插件目录", opts.dryRun);
 
   const settingsPath = path.join(opts.home, ".gemini", "antigravity", "plugin_data", "agy-powertools", "settings.json");

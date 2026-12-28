@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { getAgyCliDir, getStateFile, resolveAgyBin } from './paths.mjs';
+import { getAgyCliDir, getStateFile, projectDirectory, resolveAgyBin } from './paths.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PARENT_BRIDGE_MCP = path.join(__dirname, 'parent-bridge-mcp.mjs');
@@ -49,7 +49,9 @@ function sessionMode(result) {
 export class AgyAcpManager extends EventEmitter {
   constructor(options = {}) {
     super();
-    this.defaultCwd = options.defaultCwd || process.cwd();
+    this.defaultCwd = projectDirectory(options.defaultCwd);
+    // ACP metadata probes need a cwd even before Codex has supplied a project.
+    this.probeCwd = this.defaultCwd || process.cwd();
     this.autoApprove = options.autoApprove !== false;
     this.brokerPort = Number(options.brokerPort) || null;
     this.stateFile = options.stateFile || DEFAULT_STATE_FILE;
@@ -901,20 +903,29 @@ export class AgyAcpManager extends EventEmitter {
     return t ? this.serializeTask(t) : null;
   }
 
-  listProjects() {
-    const roots = new Set([this.defaultCwd]);
-    for (const t of this.tasks.values()) {
-      if (t.cwd) roots.add(t.cwd);
+  listProjects(defaultCwd = this.defaultCwd) {
+    const roots = new Map();
+    const seen = new Set();
+    const add = (raw) => {
+      if (!raw || seen.has(raw)) return;
+      seen.add(raw);
+      const dir = projectDirectory(raw);
+      if (!dir) return;
+      const key = process.platform === 'win32' ? dir.toLowerCase() : dir;
+      if (!roots.has(key)) roots.set(key, dir);
+    };
+    add(defaultCwd);
+    add(this.defaultCwd);
+    for (const raw of (process.env.AGY_FOR_CODEX_PROJECTS || '').split(path.delimiter)) add(raw.trim());
+    for (const task of this.tasks.values()) {
+      if (roots.size >= 30) break;
+      add(task.cwd);
     }
-    const extra = process.env.AGY_FOR_CODEX_PROJECTS || '';
-    for (const raw of extra.split(path.delimiter)) {
-      const p = raw.trim();
-      if (p && fs.existsSync(p)) roots.add(path.resolve(p));
-    }
-    return [...roots].slice(0, 30);
+    return [...roots.values()].slice(0, 30);
   }
 
-  getSnapshot() {
+  getSnapshot(activeCwd) {
+    const defaultCwd = projectDirectory(activeCwd || this.defaultCwd);
     return {
       agentInfo: this.agentInfo,
       availableModels: this.availableModels,
@@ -923,8 +934,8 @@ export class AgyAcpManager extends EventEmitter {
       availableCommands: this.availableCommands,
       currentModelId: this.currentModelId,
       currentModeId: this.currentModeId,
-      defaultCwd: this.defaultCwd,
-      projects: this.listProjects(),
+      defaultCwd,
+      projects: this.listProjects(defaultCwd),
       tasks: this.listTasks()
     };
   }
@@ -948,7 +959,7 @@ export class AgyAcpManager extends EventEmitter {
     this.warmupPromise = (async () => {
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
         if (this.availableModels.length > 0) break;
-        const probe = await this.#request('session/new', { cwd: this.defaultCwd, mcpServers: [] }).catch(() => null);
+        const probe = await this.#request('session/new', { cwd: this.probeCwd, mcpServers: [] }).catch(() => null);
         this.#captureSessionMetadata(probe);
         if (probe?.sessionId) {
           await this.#request('session/close', { sessionId: probe.sessionId }).catch(() => {});
@@ -969,7 +980,7 @@ export class AgyAcpManager extends EventEmitter {
   async listRemoteSessions(cwd) {
     await this.ensureReady();
     try {
-      const res = await this.#request('session/list', { cwd: cwd || this.defaultCwd });
+      const res = await this.#request('session/list', { cwd: cwd || this.defaultCwd || undefined });
       const raw = Array.isArray(res?.sessions) ? res.sessions : [];
       return raw
         .filter((s) => s?.sessionId && !this.deletedSessionIds.has(s.sessionId))
@@ -1011,10 +1022,10 @@ export class AgyAcpManager extends EventEmitter {
   async loadSession({ sessionId, cwd, title }) {
     if (!sessionId) throw new Error('sessionId is required');
     await this.ensureReady();
-    const workdir = cwd || this.defaultCwd;
-
     let taskId = this.sessionToTask.get(sessionId);
     let task = taskId ? this.tasks.get(taskId) : null;
+    const workdir = task?.cwd || projectDirectory(cwd || this.defaultCwd);
+    if (!workdir) throw new Error('Session requires a project directory');
     if (!task) {
       const id = `agy-${crypto.randomBytes(4).toString('hex')}`;
       const now = Date.now();
@@ -1251,13 +1262,16 @@ export class AgyAcpManager extends EventEmitter {
         throw new Error('New sessions require an existing absolute project directory');
       }
     }
+    if (!task && source === 'ui' && !projectDirectory(cwd)) {
+      throw new Error('Select an existing project directory before starting a task');
+    }
     await this.ensureReady();
     if (task && this.tasks.get(taskId) !== task) throw new Error(`Unknown task: ${taskId}`);
     if (task?.configuring || task?.starting || task?.steering) throw new Error('Task configuration in progress');
     if (task && task.status === 'running') throw new Error(`Task ${task.id} is already running`);
     const requestedMode = mode ?? task?.requestedMode ?? task?.mode ?? 'default';
 
-    const workdir = task?.cwd || cwd || this.defaultCwd;
+    const workdir = task?.cwd || cwd;
     const effectiveSource = task?.source || source;
     const pendingTaskId = task ? task.id : `agy-${crypto.randomBytes(4).toString('hex')}`;
     const taskMcpServers = this.#buildTaskMcpServers(pendingTaskId, effectiveSource);
