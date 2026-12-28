@@ -16,6 +16,7 @@
     "codex-bridge": "./scripts/codex-bridge.mjs"
   },
   "files": [
+    "assets/",
     "bin/",
     "scripts/",
     "patches/",

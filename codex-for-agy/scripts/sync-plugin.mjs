@@ -20,7 +20,7 @@ const DEFAULT_TARGET = path.join(os.homedir(), ".gemini", "config", "plugins", "
 
 // Whitelist of files and directories that belong in the deployed plugin bundle
 const INCLUDE_FILES = ["plugin.json", "subagent-adapter.json", "mcp_config.json", "hooks.json", "README.md"];
-const INCLUDE_DIRS = ["rules", "skills", "ui", "scripts"];
+const INCLUDE_DIRS = ["assets", "rules", "skills", "ui", "scripts"];
 const EXCLUDE_REL_PATHS = new Set(["scripts/sync-plugin.mjs", "scripts/update-powertools.mjs", "scripts/install.mjs", "scripts/uninstall.mjs"]);
 
 function parseArgs(argv) {

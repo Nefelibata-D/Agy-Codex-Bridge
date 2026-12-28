@@ -133,6 +133,44 @@ function removeMcpConfig(configPath) {
   return true;
 }
 
+function getPrimaryShortcutPath() {
+  const home = os.homedir();
+  if (process.platform === 'win32') return path.join(home, 'Desktop', 'ChatGPT (cdp).lnk');
+  if (process.platform === 'darwin') return path.join(home, 'Applications', 'Codex (Gemini).app');
+  return path.join(process.env.XDG_DATA_HOME || path.join(home, '.local', 'share'), 'applications', 'codex-gemini.desktop');
+}
+
+function writeShortcutMeta() {
+  try {
+    const stateDir = getStateDir();
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(stateDir, 'shortcut-meta.json'),
+      JSON.stringify({ pkgRoot: PKG_ROOT, platform: process.platform, updatedAt: new Date().toISOString() }, null, 2) + '\n',
+      'utf8'
+    );
+  } catch {}
+}
+
+export function ensureDesktopShortcut({ force = false } = {}) {
+  if (!force && process.env.AGY_FOR_CODEX_AUTO_SHORTCUT === '0') {
+    return { skipped: true, reason: 'disabled' };
+  }
+  const metaPath = path.join(getStateDir(), 'shortcut-meta.json');
+  const shortcutPath = getPrimaryShortcutPath();
+  if (!force && fs.existsSync(shortcutPath)) {
+    try {
+      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+      if (meta?.pkgRoot === PKG_ROOT) {
+        return { skipped: true, reason: 'up-to-date', shortcutPath };
+      }
+    } catch {}
+  }
+  const lines = installOsShortcut();
+  writeShortcutMeta();
+  return { skipped: false, lines, shortcutPath };
+}
+
 function installOsShortcut() {
   const home = os.homedir();
 
@@ -262,6 +300,7 @@ export async function runSetup({ skipShortcut = false } = {}) {
       for (const line of installOsShortcut()) {
         console.log(`[setup] ${line}`);
       }
+      writeShortcutMeta();
     } catch (err) {
       console.warn(`[setup] Shortcut creation skipped: ${err.message}`);
     }
@@ -388,6 +427,10 @@ if (isDirect) {
     runUninstall({ purge: args.has('--purge') });
   } else if (args.has('--doctor')) {
     runDoctor();
+  } else if (args.has('--shortcut-only')) {
+    try {
+      ensureDesktopShortcut({ force: args.has('--force') });
+    } catch {}
   } else {
     runSetup({ skipShortcut: args.has('--no-shortcut') });
   }

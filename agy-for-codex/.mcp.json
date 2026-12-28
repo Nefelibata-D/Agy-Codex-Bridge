@@ -1,0 +1,26 @@
+{
+  "mcpServers": {
+    "agy_for_codex": {
+      "command": "node",
+      "args": [
+        "./scripts/mcp-server.mjs"
+      ],
+      "cwd": ".",
+      "env_vars": [
+        "PATH",
+        "HOME",
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "XDG_DATA_HOME",
+        "AGY_BIN",
+        "CODEX_CDP_PORT",
+        "AGY_CODEX_BROKER_PORT",
+        "CODEX_DESKTOP_EXE",
+        "AGY_FOR_CODEX_AUTO_SHORTCUT"
+      ],
+      "startup_timeout_sec": 15,
+      "tool_timeout_sec": 7200
+    }
+  }
+}

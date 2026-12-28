@@ -20,6 +20,9 @@
     "agy-for-codex": "./bin/agy-for-codex.mjs"
   },
   "files": [
+    ".codex-plugin/plugin.json",
+    ".mcp.json",
+    "assets/logo.svg",
     "bin/agy-for-codex.mjs",
     "scripts/agy-acp.mjs",
     "scripts/cdp-host.mjs",

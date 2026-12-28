@@ -1,0 +1,41 @@
+{
+  "name": "agy-for-codex",
+  "version": "1.0.9",
+  "description": "Delegate tasks to local Google Antigravity (Gemini) subagents from Codex via the agy_for_codex MCP server.\n\nAliases: @agy-for-codex, @gemini, @antigravity, Gemini subagent, Antigravity.\n\nUse the agy_for_codex MCP tools (`agy_run`, `agy_status`, `agy_steer`, `agy_permission`, `agy_wait`, `agy_list`, `agy_logs`) whenever the user asks to delegate work to Gemini or Antigravity, get a second-opinion review, or interact with a running Gemini subagent. Never bypass MCP via shell CLI (`agy`, `agy acp`, `gemini`) or local HTTP calls.",
+  "author": {
+    "name": "Agy-Codex-Bridge"
+  },
+  "homepage": "https://github.com/Nefelibata-D/Agy-Codex-Bridge",
+  "repository": "https://github.com/Nefelibata-D/Agy-Codex-Bridge",
+  "license": "MIT",
+  "keywords": [
+    "antigravity",
+    "gemini",
+    "subagent",
+    "bridge",
+    "mcp",
+    "acp"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Antigravity (Gemini)",
+    "shortDescription": "Delegate tasks to local Gemini subagents with native Codex UI",
+    "longDescription": "Run local Google Antigravity (Gemini) subagents directly from Codex with live streaming progress, bidirectional Q&A, active permission review, mid-flight steering, and automatic desktop CDP launcher setup.",
+    "developerName": "Agy-Codex-Bridge",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ],
+    "websiteURL": "https://github.com/Nefelibata-D/Agy-Codex-Bridge",
+    "defaultPrompt": [
+      "Ask Gemini to review my current changes in plan mode"
+    ],
+    "brandColor": "#38BDF8",
+    "logo": "./assets/logo.svg",
+    "composerIcon": "./assets/logo.svg",
+    "screenshots": []
+  }
+}

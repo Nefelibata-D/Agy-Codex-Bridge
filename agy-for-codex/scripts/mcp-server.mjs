@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PKG_ROOT, getStateDir } from './paths.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BROKER_PORT = Number(process.env.AGY_CODEX_BROKER_PORT || 18929);
@@ -69,6 +72,44 @@ async function ensureBroker() {
   }
   throw new Error(`Failed to start agy-for-codex broker on ${BROKER_URL}`);
 }
+
+function bootstrapOnStartup() {
+  // 1. Eagerly start cdp-host.mjs so if Codex is already running with CDP (:9229),
+  //    the native sidebar UI attaches immediately upon plugin load.
+  ensureBroker().catch(() => {});
+
+  // 2. Auto-create/refresh the desktop CDP launcher shortcut once per install path
+  //    (non-blocking; opt out with AGY_FOR_CODEX_AUTO_SHORTCUT=0).
+  if (process.env.AGY_FOR_CODEX_AUTO_SHORTCUT === '0') return;
+  try {
+    const home = os.homedir();
+    const shortcutPath =
+      process.platform === 'win32'
+        ? path.join(home, 'Desktop', 'ChatGPT (cdp).lnk')
+        : process.platform === 'darwin'
+          ? path.join(home, 'Applications', 'Codex (Gemini).app')
+          : path.join(process.env.XDG_DATA_HOME || path.join(home, '.local', 'share'), 'applications', 'codex-gemini.desktop');
+    const metaPath = path.join(getStateDir(), 'shortcut-meta.json');
+    let upToDate = false;
+    if (fs.existsSync(shortcutPath) && fs.existsSync(metaPath)) {
+      try {
+        const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+        if (meta?.pkgRoot === PKG_ROOT) upToDate = true;
+      } catch {}
+    }
+    if (!upToDate) {
+      const setupScript = path.join(__dirname, 'setup.mjs');
+      const child = spawn(process.execPath, [setupScript, '--shortcut-only'], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true
+      });
+      child.unref();
+    }
+  } catch {}
+}
+
+bootstrapOnStartup();
 
 async function brokerFetch(pathname, options = {}) {
   await ensureBroker();
