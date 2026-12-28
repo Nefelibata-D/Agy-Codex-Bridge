@@ -16,7 +16,10 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MCP_SCRIPT = path.resolve(__dirname, 'mcp-server.mjs');
-const LAUNCHER_SCRIPT = path.resolve(__dirname, 'launcher.mjs');
+const launcherDir = path.join(getStateDir(), 'launcher');
+const LAUNCHER_SCRIPT = path.join(launcherDir, 'launcher.mjs');
+const launcherFiles = ['paths.mjs', 'launcher.mjs'];
+if (process.platform === 'win32') launcherFiles.push('launch-codex.vbs');
 const UI_BUNDLE = path.join(PKG_ROOT, 'ui', 'dist', 'assets', 'app.js');
 const SKILL_SRC = path.join(PKG_ROOT, 'skills', 'agy-for-codex', 'SKILL.md');
 const AGENTS_RULE_SRC = path.join(PKG_ROOT, 'rules', 'AGENTS.md');
@@ -133,52 +136,69 @@ function removeMcpConfig(configPath) {
   return true;
 }
 
-function getPrimaryShortcutPath() {
+export function getPrimaryShortcutPath() {
   const home = os.homedir();
-  if (process.platform === 'win32') return path.join(home, 'Desktop', 'ChatGPT (cdp).lnk');
+  if (process.platform === 'win32') {
+    const desktop = execFileSync('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-Command',
+      "[Console]::OutputEncoding = [Text.Encoding]::UTF8; [Environment]::GetFolderPath('Desktop')"
+    ], { encoding: 'utf8', windowsHide: true }).trim();
+    if (!desktop) throw new Error('Windows desktop folder is unavailable');
+    return path.join(desktop, 'ChatGPT (cdp).lnk');
+  }
   if (process.platform === 'darwin') return path.join(home, 'Applications', 'Codex (Gemini).app');
   return path.join(process.env.XDG_DATA_HOME || path.join(home, '.local', 'share'), 'applications', 'codex-gemini.desktop');
 }
 
-function writeShortcutMeta() {
-  try {
-    const stateDir = getStateDir();
-    fs.mkdirSync(stateDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(stateDir, 'shortcut-meta.json'),
-      JSON.stringify({ pkgRoot: PKG_ROOT, platform: process.platform, updatedAt: new Date().toISOString() }, null, 2) + '\n',
-      'utf8'
-    );
-  } catch {}
+const shortcutMeta = path.join(getStateDir(), 'shortcut-meta.json');
+
+export function hasStableLauncher() {
+  if (!fs.existsSync(shortcutMeta)) return false;
+  const meta = JSON.parse(fs.readFileSync(shortcutMeta, 'utf8'));
+  return meta.launcher === LAUNCHER_SCRIPT && meta.platform === process.platform &&
+    launcherFiles.every((name) => fs.existsSync(path.join(launcherDir, name)));
 }
 
 export function ensureDesktopShortcut({ force = false } = {}) {
   if (!force && process.env.AGY_FOR_CODEX_AUTO_SHORTCUT === '0') {
     return { skipped: true, reason: 'disabled' };
   }
-  const metaPath = path.join(getStateDir(), 'shortcut-meta.json');
   const shortcutPath = getPrimaryShortcutPath();
-  if (!force && fs.existsSync(shortcutPath)) {
-    try {
-      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-      if (meta?.pkgRoot === PKG_ROOT) {
-        return { skipped: true, reason: 'up-to-date', shortcutPath };
-      }
-    } catch {}
+  fs.mkdirSync(launcherDir, { recursive: true });
+  // The launcher has no dependencies on the versioned plugin cache or broker.
+  const installed = !force && fs.existsSync(shortcutPath) && hasStableLauncher();
+  for (const name of launcherFiles) {
+    const source = fs.readFileSync(path.join(__dirname, name));
+    const target = path.join(launcherDir, name);
+    if (installed && fs.readFileSync(target).equals(source)) continue;
+    const staged = target + '.' + process.pid + '.tmp';
+    fs.writeFileSync(staged, source);
+    fs.renameSync(staged, target);
   }
-  const lines = installOsShortcut();
-  writeShortcutMeta();
+  if (installed && process.platform === 'win32') {
+    return { skipped: true, reason: 'up-to-date', shortcutPath };
+  }
+  if (installed && JSON.parse(fs.readFileSync(shortcutMeta, 'utf8')).node === process.execPath) {
+    return { skipped: true, reason: 'up-to-date', shortcutPath };
+  }
+  const lines = installOsShortcut({ keepLegacy: !force });
+  if (!fs.existsSync(shortcutPath)) throw new Error(`Launcher was not created at ${shortcutPath}`);
+  const meta = { launcher: LAUNCHER_SCRIPT, node: process.execPath, platform: process.platform };
+  fs.writeFileSync(shortcutMeta, JSON.stringify(meta, null, 2) + '\n', 'utf8');
   return { skipped: false, lines, shortcutPath };
 }
 
-function installOsShortcut() {
+function installOsShortcut({ keepLegacy = false } = {}) {
   const home = os.homedir();
 
   if (process.platform === 'win32') {
     const ps1 = path.join(__dirname, 'install-shortcut.ps1');
-    if (!fs.existsSync(ps1)) return ['Skipped: install-shortcut.ps1 not found'];
-    const out = execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1], {
-      encoding: 'utf8'
+    if (!fs.existsSync(ps1)) throw new Error('Missing install-shortcut.ps1');
+    const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1, '-LauncherDir', launcherDir];
+    if (keepLegacy) args.push('-KeepLegacy');
+    const out = execFileSync('powershell.exe', args, {
+      encoding: 'utf8',
+      windowsHide: true
     }).trim();
     return out ? out.split(/\r?\n/) : ['Created Windows shortcuts'];
   }
@@ -297,10 +317,9 @@ export async function runSetup({ skipShortcut = false } = {}) {
 
   if (!skipShortcut) {
     try {
-      for (const line of installOsShortcut()) {
+      for (const line of ensureDesktopShortcut({ force: true }).lines) {
         console.log(`[setup] ${line}`);
       }
-      writeShortcutMeta();
     } catch (err) {
       console.warn(`[setup] Shortcut creation skipped: ${err.message}`);
     }
@@ -328,6 +347,8 @@ export async function runUninstall({ purge = false } = {}) {
       : `[uninstall] No [mcp_servers.agy_for_codex] entry found in ${configPath}`
   );
   const shortcuts = removeOsShortcut();
+  for (const name of launcherFiles) fs.rmSync(path.join(launcherDir, name), { force: true });
+  fs.rmSync(path.join(getStateDir(), 'shortcut-meta.json'), { force: true });
   for (const s of shortcuts) console.log(`[uninstall] Removed shortcut: ${s}`);
   const skillDir = getCodexSkillDir();
   if (fs.existsSync(skillDir)) {
@@ -429,8 +450,12 @@ if (isDirect) {
     runDoctor();
   } else if (args.has('--shortcut-only')) {
     try {
-      ensureDesktopShortcut({ force: args.has('--force') });
-    } catch {}
+      const result = ensureDesktopShortcut({ force: args.has('--force') });
+      console.log(JSON.stringify(result));
+    } catch (err) {
+      console.error(`[shortcut] ${err.message}`);
+      process.exitCode = 1;
+    }
   } else {
     runSetup({ skipShortcut: args.has('--no-shortcut') });
   }

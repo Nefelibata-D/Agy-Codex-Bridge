@@ -3,7 +3,6 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runDoctor, runSetup, runUninstall } from '../scripts/setup.mjs';
-import { UpdateManager } from '../scripts/updater.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPTS_DIR = path.resolve(__dirname, '..', 'scripts');
@@ -24,10 +23,9 @@ function printHelp() {
 Usage:
   agy-for-codex setup [--no-shortcut]     Register MCP in ~/.codex/config.toml & create OS shortcut
   agy-for-codex uninstall [--purge]       Remove MCP config & OS shortcut (--purge also deletes state)
-  agy-for-codex launch [--restart]        Launch Codex Desktop with CDP port + background UI host
+  agy-for-codex launch [--restart]        Launch Codex Desktop with CDP enabled
   agy-for-codex host                      Run CDP host + HTTP broker in foreground
   agy-for-codex mcp                       Run stdio MCP server (used automatically by Codex)
-  agy-for-codex update [--check]          Check GitHub Releases and auto-update
   agy-for-codex doctor                    Check environment, paths, ports, and installation status
 
 Environment variables:
@@ -50,27 +48,6 @@ switch (cmd) {
   case 'remove':
     await runUninstall({ purge: flags.has('--purge') });
     break;
-  case 'update':
-  case 'upgrade': {
-    const updater = new UpdateManager();
-    const state = await updater.check({ force: true });
-    if (flags.has('--check')) {
-      console.log(JSON.stringify(state, null, 2));
-      break;
-    }
-    if (state.status !== 'available' && !flags.has('--force')) {
-      console.log(`[update] Already up to date (v${state.currentVersion}).`);
-      break;
-    }
-    console.log(`[update] Updating v${state.currentVersion} -> v${state.latestVersion || 'latest'}...`);
-    const next = await updater.applyUpdate();
-    if (next.status === 'error') {
-      console.error(`[update] Failed: ${next.error}`);
-      process.exit(1);
-    }
-    console.log(`[update] Updated successfully to v${next.latestVersion || next.currentVersion}.`);
-    break;
-  }
   case 'doctor':
   case 'status':
     await runDoctor();

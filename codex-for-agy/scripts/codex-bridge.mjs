@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 
 import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -49,7 +51,7 @@ function printUsage() {
       "Usage: node scripts/codex-bridge.mjs <command> [options] [args...]",
       "",
       "Commands:",
-      "  setup                              Check Codex CLI, app-server handshake, auth, and sandbox readiness",
+      "  doctor / setup                     Check Codex CLI, app-server handshake, auth, plugin & Powertools readiness",
       "  review [--base <ref>] [--background] [--model <m>] [--effort <e>] [--json]",
       "                                     Run native read-only Codex code review",
       "  adversarial-review [--base <ref>] [--background] [--model <m>] [--effort <e>] [--json] [focus...]",
@@ -152,23 +154,80 @@ function spawnBackgroundWorker(workspaceRoot, jobId) {
 
 async function handleSetup(cwd, workspaceRoot, options) {
   const report = await checkSetup(cwd, workspaceRoot);
+  const home = os.homedir();
+  const pluginPath = path.join(home, ".gemini", "config", "plugins", "agy-powertools-mods-codex-appserver", "plugin.json");
+  const powertoolsDir = path.join(home, ".gemini", "config", "plugins", "agy-powertools");
+  const settingsPath = path.join(home, ".gemini", "antigravity", "plugin_data", "agy-powertools", "settings.json");
+
+  const pluginInstalled = fs.existsSync(pluginPath);
+  const powertoolsInstalled = fs.existsSync(powertoolsDir);
+  let settings = null;
+  let settingsError;
+  if (fs.existsSync(settingsPath)) {
+    try {
+      settings = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+    } catch (err) {
+      settingsError = err.message;
+    }
+  }
+  const externalEnabled = settings?.externalSubagents === true;
+  const adapterTrusted =
+    Array.isArray(settings?.trustedCompanionAdapters) &&
+    settings.trustedCompanionAdapters.includes("agy-powertools-mods-codex-appserver");
+  const authRequired = Boolean(report.authStatus?.requiresOpenaiAuth && !report.account?.account);
+
+  const nextSteps = [];
+  if (!report.codexInstalled) {
+    nextSteps.push("Install OpenAI Codex Desktop or `npm i -g @openai/codex`, then run `codex login`.");
+  } else if (authRequired) {
+    nextSteps.push("Run `codex login` to authenticate your local Codex CLI.");
+  }
+  if (settingsError) {
+    nextSteps.push(`Check the Powertools settings file at ${settingsPath} (${settingsError}).`);
+  } else if (!pluginInstalled || !powertoolsInstalled || !externalEnabled || !adapterTrusted) {
+    nextSteps.push("Run `codex-for-agy install` to install/repair the companion plugin, Agy Powertools patch, and adapter settings.");
+  }
+
+  const fullReport = {
+    ...report,
+    antigravity: {
+      pluginInstalled,
+      powertoolsInstalled,
+      externalSubagentsEnabled: externalEnabled,
+      adapterTrusted,
+      settingsPath
+    },
+    nextSteps
+  };
+
   const lines = [
-    `Codex CLI: ${report.codexInstalled ? `OK (${report.codexVersion})` : `MISSING (${report.codexVersion})`}`,
-    `App Server: ${report.appServerReachable ? "OK (JSON-RPC 2.0 handshake succeeded)" : "FAILED"}`
+    `Codex CLI:        ${report.codexInstalled ? `OK (${report.codexVersion})` : `MISSING (${report.codexVersion})`}`,
+    `App Server:       ${report.appServerReachable ? "OK (JSON-RPC 2.0 handshake succeeded)" : "FAILED"}`
   ];
   if (report.account?.account?.email || report.account?.account?.type) {
-    lines.push(`Account: ${report.account.account.email || report.account.account.type}`);
+    lines.push(`Account:          ${report.account.account.email || report.account.account.type}`);
   } else if (report.authStatus) {
-    lines.push(`Auth: ${report.authStatus.authMethod || (report.authStatus.requiresOpenaiAuth ? "required" : "ok")}`);
+    lines.push(`Auth:             ${report.authStatus.authMethod || (authRequired ? "LOGIN REQUIRED (run `codex login`)" : "ok")}`);
   }
   if (report.windowsSandbox) {
-    lines.push(`Windows Sandbox: ${JSON.stringify(report.windowsSandbox)}`);
+    lines.push(`Windows Sandbox:  ${JSON.stringify(report.windowsSandbox)}`);
   }
+  lines.push(
+    `Companion Plugin: ${pluginInstalled ? "OK" : "MISSING"}`,
+    `Agy Powertools:   ${powertoolsInstalled ? "OK" : "MISSING"}`,
+    `Powertools Flags: externalSubagents=${externalEnabled}, trustedAdapter=${adapterTrusted}`
+  );
   if (report.error) {
-    lines.push(`Error: ${report.error}`);
+    lines.push(`Error:            ${report.error}`);
   }
-  emitOutput(report, lines.join("\n"), options.json);
-  if (!report.codexInstalled || !report.appServerReachable) {
+  if (nextSteps.length > 0) {
+    lines.push("", "Next steps:");
+    for (const step of nextSteps) {
+      lines.push(`  - ${step}`);
+    }
+  }
+  emitOutput(fullReport, lines.join("\n"), options.json);
+  if (!report.codexInstalled || !report.appServerReachable || authRequired) {
     process.exitCode = 1;
   }
 }
@@ -684,6 +743,7 @@ async function main() {
 
   switch (command) {
     case "setup":
+    case "doctor":
       await handleSetup(cwd, workspaceRoot, options);
       break;
     case "review":

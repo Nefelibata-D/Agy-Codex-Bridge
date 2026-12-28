@@ -135,21 +135,6 @@ export interface TaskRecord {
   turns: number;
 }
 
-export interface UpdateState {
-  currentVersion: string;
-  latestVersion: string | null;
-  status: 'idle' | 'checking' | 'available' | 'downloading' | 'installing' | 'updated' | 'error';
-  repoUrl?: string;
-  autoCheck?: boolean;
-  releaseUrl?: string;
-  downloadUrl?: string;
-  notes?: string;
-  progress: number;
-  error: string | null;
-  checkedAt?: number | null;
-  simulated?: boolean;
-}
-
 export interface Snapshot {
   agentInfo: { name: string; version: string } | null;
   availableModels: ModelOption[];
@@ -159,6 +144,6 @@ export interface Snapshot {
   defaultCwd: string;
   projects: string[];
   activeConversation?: { id: string | null; title: string; cwd?: string; project?: string };
-  updateState?: UpdateState;
+  pluginVersion?: string;
   tasks: TaskRecord[];
 }

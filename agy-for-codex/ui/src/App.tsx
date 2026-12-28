@@ -11,8 +11,7 @@ import type {
   PendingPermission,
   Snapshot,
   TaskRecord,
-  TurnRecord,
-  UpdateState
+  TurnRecord
 } from './types';
 
 const PASSTHROUGH_URL = (url: string) => url;
@@ -499,12 +498,6 @@ const Ico = {
       <circle cx="8" cy="5.1" r="0.65" fill="currentColor" stroke="none" />
     </svg>
   ),
-  refresh: (
-    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M13.2 8a5.2 5.2 0 1 1-1.3-3.4" />
-      <path d="M13.2 2.8v2.8h-2.8" />
-    </svg>
-  ),
   github: (
     <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor">
       <path fillRule="evenodd" d="M8 1.2a6.8 6.8 0 0 0-2.15 13.25c.34.06.46-.15.46-.33v-1.15c-1.88.41-2.28-.9-2.28-.9-.31-.78-.75-.99-.75-.99-.62-.42.05-.41.05-.41.68.05 1.04.7 1.04.7.6 1.04 1.59.74 1.98.56.06-.44.24-.74.43-.91-1.5-.17-3.08-.75-3.08-3.34 0-.74.26-1.34.7-1.81-.07-.17-.3-.86.07-1.8 0 0 .57-.18 1.87.7a6.5 6.5 0 0 1 3.4 0c1.3-.88 1.87-.7 1.87-.7.37.94.14 1.63.07 1.8.44.47.7 1.07.7 1.81 0 2.6-1.58 3.17-3.09 3.33.24.21.46.62.46 1.26v1.87c0 .18.12.39.47.33A6.8 6.8 0 0 0 8 1.2Z" clipRule="evenodd" />
@@ -793,32 +786,20 @@ function permOptionLabel(opt: { kind: string; name: string }, dict: Dict): strin
 }
 
 function InfoPopover({
-  state,
+  version,
   locale,
   onSetLocale,
-  onCheck,
-  onApply,
-  onToggleAutoCheck,
   onOpenRepo,
   dict
 }: {
-  state?: UpdateState;
+  version?: string;
   locale: 'zh' | 'en';
   onSetLocale: (l: 'zh' | 'en') => void;
-  onCheck: () => Promise<void>;
-  onApply: () => void;
-  onToggleAutoCheck: (next: boolean) => Promise<void>;
   onOpenRepo: (url: string) => void;
   dict: Dict;
 }) {
   const [open, setOpen] = useState(false);
-  const [manualChecked, setManualChecked] = useState(false);
-  const [localAuto, setLocalAuto] = useState<boolean>(state?.autoCheck !== false);
   const ref = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (typeof state?.autoCheck === 'boolean') setLocalAuto(state.autoCheck);
-  }, [state?.autoCheck]);
 
   useEffect(() => {
     if (!open) return;
@@ -836,12 +817,7 @@ function InfoPopover({
     };
   }, [open]);
 
-  const version = state?.currentVersion || '1.0.0';
-  const status = state?.status || 'idle';
-  const isChecking = status === 'checking';
-  const isAvailable = status === 'available' && Boolean(state?.latestVersion);
-  const isBusy = isChecking || status === 'downloading' || status === 'installing';
-  const repoUrl = state?.repoUrl || 'https://github.com/Nefelibata-D/Agy-Codex-Bridge';
+  const releases = 'https://github.com/Nefelibata-D/Agy-Codex-Bridge/releases';
 
   return (
     <div ref={ref} className="pt-subws-pop-anchor">
@@ -854,76 +830,13 @@ function InfoPopover({
         aria-label={dict.aboutSettings}
       >
         {Ico.info}
-        {isAvailable && <span className="agy-info-dot" />}
       </button>
       {open && (
         <div className="pt-subws-pop-float agy-info-pop" data-side="bottom" data-align="right">
           <div className="agy-info-head">
             <span className="agy-info-title">Agy for Codex</span>
-            <span className="agy-info-ver">v{version}</span>
+            {version && <span className="agy-info-ver">v{version}</span>}
           </div>
-
-          <button
-            type="button"
-            className="agy-info-row agy-info-row-btn"
-            disabled={isBusy}
-            onClick={async () => {
-              setManualChecked(false);
-              await onCheck();
-              setManualChecked(true);
-            }}
-          >
-            <span className="agy-info-row-left">
-              <span style={{ display: 'inline-flex', color: 'var(--muted-foreground)' }}>{Ico.refresh}</span>
-              <span>{dict.checkUpdates}</span>
-            </span>
-            {isChecking ? (
-              <span className="agy-info-hint">{dict.checkingUpdates}</span>
-            ) : isAvailable ? (
-              <span className="agy-info-hint-accent">v{state?.latestVersion}</span>
-            ) : manualChecked && !state?.error ? (
-              <span className="agy-info-hint">{dict.upToDate}</span>
-            ) : null}
-          </button>
-
-          {isAvailable && (
-            <button
-              type="button"
-              className="agy-info-row agy-info-row-btn"
-              disabled={isBusy}
-              onClick={() => {
-                onApply();
-                setOpen(false);
-              }}
-            >
-              <span className="agy-info-row-left">
-                <span className="agy-info-hint-accent">{dict.updateNow}</span>
-              </span>
-              <span className="agy-info-hint-accent">v{state?.latestVersion}</span>
-            </button>
-          )}
-
-          {state?.error && <div className="agy-info-err">{state.error}</div>}
-
-          <div className="agy-info-row">
-            <span>{dict.autoCheckUpdates}</span>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={localAuto}
-              className="agy-switch"
-              data-checked={localAuto ? 'true' : 'false'}
-              onClick={async () => {
-                const next = !localAuto;
-                setLocalAuto(next);
-                await onToggleAutoCheck(next);
-              }}
-            >
-              <span className="agy-switch-thumb" />
-            </button>
-          </div>
-
-          <div className="agy-info-sep" />
 
           <div className="agy-info-row">
             <span>{dict.languageLabel}</span>
@@ -951,116 +864,16 @@ function InfoPopover({
             type="button"
             className="agy-info-row agy-info-row-btn"
             onClick={() => {
-              onOpenRepo(repoUrl);
+              onOpenRepo(releases);
               setOpen(false);
             }}
           >
             <span className="agy-info-row-left">
               <span style={{ display: 'inline-flex', color: 'var(--muted-foreground)' }}>{Ico.github}</span>
-              <span>{dict.githubRepo}</span>
+              <span>{dict.releaseNotes}</span>
             </span>
             <span style={{ display: 'inline-flex', color: 'var(--muted-foreground)' }}>{Ico.externalLink}</span>
           </button>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function UpdateBanner({
-  state,
-  dict,
-  onApply,
-  onDismiss
-}: {
-  state?: UpdateState;
-  dict: Dict;
-  onApply: () => void;
-  onDismiss: () => void;
-}) {
-  const [expanded, setExpanded] = useState(false);
-  if (!state || state.status === 'idle' || state.status === 'checking') return null;
-  const ver = state.latestVersion || state.currentVersion;
-  const busy = state.status === 'downloading' || state.status === 'installing';
-  const isDone = state.status === 'updated';
-  const isErr = state.status === 'error';
-  const cleanedNotes = (state.notes || '')
-    .replace(/^\s*#{1,4}\s+(what'?s\s+(new|changed)|release\s+notes|更新内容|更新日志)[^\n]*\n+/i, '')
-    .trim();
-  const hasNotes = Boolean(cleanedNotes) && (state.status === 'available' || isErr);
-
-  const label =
-    state.status === 'available'
-      ? dict.updateAvailable(ver)
-      : state.status === 'downloading'
-        ? dict.updateDownloading(ver, state.progress || 0)
-        : state.status === 'installing'
-          ? dict.updateInstalling(ver)
-          : state.status === 'updated'
-            ? dict.updateDone(ver)
-            : `${dict.updateFailed}${state.error ? `: ${state.error}` : ''}`;
-
-  return (
-    <div className="agy-upd-banner" data-status={state.status}>
-      <div className="agy-upd-row">
-        <button
-          type="button"
-          className="agy-upd-left"
-          style={{ cursor: hasNotes ? 'pointer' : 'default' }}
-          onClick={() => hasNotes && setExpanded((v) => !v)}
-        >
-          <span className="agy-upd-icon" aria-hidden="true">
-            {isDone ? (
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="#22c55e" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M3.5 8.5L6.5 11.5L12.5 4.5" />
-              </svg>
-            ) : busy ? (
-              <svg className="agy-upd-spin" width="14" height="14" viewBox="0 0 16 16" fill="none">
-                <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeOpacity="0.22" strokeWidth="1.6" />
-                <path d="M8 2.5A5.5 5.5 0 0 1 13.5 8" stroke="#4c82fb" strokeWidth="1.6" strokeLinecap="round" />
-              </svg>
-            ) : (
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke={isErr ? '#ef4444' : '#4c82fb'} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="8" cy="8" r="6" />
-                <path d="M8 10.5V5.5M5.8 7.5L8 5.3l2.2 2.2" />
-              </svg>
-            )}
-          </span>
-          <span className="agy-upd-title">{label}</span>
-          {hasNotes && (
-            <span className="agy-upd-toggle" data-open={expanded ? 'true' : 'false'}>
-              <span>{dict.releaseNotes}</span>
-              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M4.5 6.5L8 10l3.5-3.5" />
-              </svg>
-            </span>
-          )}
-        </button>
-        <div className="agy-upd-actions">
-          {(state.status === 'available' || isErr) && (
-            <button type="button" className="agy-upd-btn" onClick={onApply}>
-              {isErr ? dict.retry : dict.updateNow}
-            </button>
-          )}
-          {!busy && !isDone && (
-            <button type="button" className="agy-upd-close" onClick={onDismiss} title={dict.dismiss}>
-              {Ico.close}
-            </button>
-          )}
-        </div>
-      </div>
-      {hasNotes && (
-        <div className="agy-collapse" data-open={expanded ? 'true' : 'false'}>
-          <div className="agy-collapse-inner">
-            <div className="agy-upd-notes-card pt-subws-md">
-              <ReactMarkdown remarkPlugins={[remarkGfm]} urlTransform={PASSTHROUGH_URL} components={MD_COMPONENTS}>{cleanedNotes}</ReactMarkdown>
-            </div>
-          </div>
-        </div>
-      )}
-      {busy && (
-        <div className="agy-upd-track">
-          <span className="agy-upd-fill" style={{ width: `${Math.max(8, state.progress || 15)}%` }} />
         </div>
       )}
     </div>
@@ -1076,13 +889,8 @@ function PermissionCard({
   onResolve: (optionId: string | null) => Promise<void>;
   dict: Dict;
 }) {
-  const [selectedIdx, setSelectedIdx] = useState(0);
+  const [selectedIdx, setSelectedIdx] = useState(-1);
   const [submitting, setSubmitting] = useState(false);
-
-  useEffect(() => {
-    setSelectedIdx(0);
-    setSubmitting(false);
-  }, [perm.id]);
 
   const submitChoice = async (optionId: string | null) => {
     if (submitting) return;
@@ -1127,7 +935,10 @@ function PermissionCard({
             onDoubleClick={() => submitChoice(opt.optionId)}
           >
             <span className="agy-perm-num">{idx + 1}</span>
-            <span className="agy-perm-opt-label">{permOptionLabel(opt, dict)}</span>
+            <span className="agy-perm-opt-label">
+              {permOptionLabel(opt, dict)}
+              {opt.name && opt.name !== permOptionLabel(opt, dict) && ` · ${opt.name}`}
+            </span>
           </button>
         ))}
       </div>
@@ -1630,6 +1441,7 @@ export default function App() {
   const [effort, setEffort] = useState('high');
   const [mode, setMode] = useState('default');
   const [sending, setSending] = useState(false);
+  const [actionError, setActionError] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [usageOpen, setUsageOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -1642,6 +1454,13 @@ export default function App() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [scrollBottomNonce, setScrollBottomNonce] = useState(0);
   const usageRef = useOutsideClose(usageOpen, () => setUsageOpen(false));
+  const hasDraft = prompt.length > 0;
+
+  useEffect(() => {
+    // Keep draft text inside this page. Only its presence affects broker handoff.
+    const host = window as Window & { __agyEmbedAction?: (message: string) => void };
+    host.__agyEmbedAction?.(JSON.stringify({ path: '/sidebar/draft', method: 'POST', body: { hasDraft } }));
+  }, [hasDraft]);
 
   useEffect(() => {
     const onSelect = (ev: Event) => {
@@ -1769,6 +1588,8 @@ export default function App() {
     return visibleTasks[0] || null;
   }, [draftMode, selectedTaskId, visibleTasks, snap.tasks]);
 
+  useEffect(() => setActionError(''), [currentTask?.id]);
+
   // Unconditionally jump to bottom when opening or switching a chat
   useEffect(() => {
     if (view !== 'detail' || draftMode || !currentTask?.id) return;
@@ -1868,6 +1689,7 @@ export default function App() {
   async function handleSend() {
     const text = prompt.trim();
     if (!text || sending) return;
+    setActionError('');
     setSending(true);
     try {
       if (currentTask && currentTask.status === 'running') {
@@ -1880,7 +1702,7 @@ export default function App() {
         cwd: activeCwd || undefined,
         model: activeModelId || undefined,
         thoughtLevel: activeEffort || undefined,
-        mode: activeMode || undefined,
+        mode: currentTask ? undefined : activeMode,
         taskId: currentTask ? currentTask.id : undefined,
         wait: false,
         source: 'ui'
@@ -1890,19 +1712,25 @@ export default function App() {
       setSelectedTaskId(task.id);
       setView('detail');
     } catch (err) {
-      console.error(err);
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setSending(false);
     }
   }
 
   async function handleConfigChange(patch: { model?: string; mode?: string; thoughtLevel?: string }) {
-    if (patch.model) setModel(patch.model);
-    if (patch.mode) setMode(patch.mode);
-    if (patch.thoughtLevel) setEffort(patch.thoughtLevel);
+    setActionError('');
     if (currentTask) {
-      await api(`/tasks/${encodeURIComponent(currentTask.id)}/config`, 'POST', patch).catch(() => {});
+      try {
+        await api(`/tasks/${encodeURIComponent(currentTask.id)}/config`, 'POST', patch);
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err));
+        return;
+      }
     }
+    if (patch.model) setModel(patch.model);
+    if (patch.mode && !currentTask) setMode(patch.mode);
+    if (patch.thoughtLevel) setEffort(patch.thoughtLevel);
   }
 
   async function openHistory() {
@@ -2016,16 +1844,9 @@ export default function App() {
             </button>
           )}
           <InfoPopover
-            state={snap.updateState}
+            version={snap.pluginVersion}
             locale={locale}
             onSetLocale={setLocale}
-            onCheck={async () => {
-              await api('/update/check', 'POST', {}).catch(() => {});
-            }}
-            onApply={() => api('/update/apply', 'POST', {}).catch(() => {})}
-            onToggleAutoCheck={async (autoCheck) => {
-              await api('/update/config', 'POST', { autoCheck }).catch(() => {});
-            }}
             onOpenRepo={(target) => {
               api('/open-external', 'POST', { target }).catch(() => {
                 window.open(target, '_blank', 'noopener,noreferrer');
@@ -2064,13 +1885,6 @@ export default function App() {
           </button>
         </div>
       </header>
-
-      <UpdateBanner
-        state={snap.updateState}
-        dict={dict}
-        onApply={() => api('/update/apply', 'POST', {}).catch(() => {})}
-        onDismiss={() => api('/update/dismiss', 'POST', {}).catch(() => {})}
-      />
 
       <div className="pt-subws-body">
         <div className="pt-subws-main">
@@ -2567,12 +2381,19 @@ export default function App() {
 
           <div className="pt-subws-composer-wrap pt-subws-composer-inner">
             <BackgroundTasksBar items={activeBgTasks} dict={dict} />
+            {actionError && <div role="alert" style={{ color: 'var(--error)' }}>{actionError}</div>}
             {currentTask?.pendingPermission && (
               <PermissionCard
+                key={currentTask.pendingPermission.id}
                 perm={currentTask.pendingPermission}
                 dict={dict}
                 onResolve={async (optionId) => {
-                  await api(`/permissions/${encodeURIComponent(currentTask.pendingPermission!.id)}/resolve`, 'POST', { optionId }).catch(() => {});
+                  setActionError('');
+                  try {
+                    await api(`/permissions/${encodeURIComponent(currentTask.pendingPermission!.id)}/resolve`, 'POST', { optionId });
+                  } catch (err) {
+                    setActionError(err instanceof Error ? err.message : String(err));
+                  }
                 }}
               />
             )}

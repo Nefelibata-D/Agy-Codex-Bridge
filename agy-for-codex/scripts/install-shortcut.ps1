@@ -1,6 +1,7 @@
+param([Parameter(Mandatory=$true)][string]$LauncherDir, [switch]$KeepLegacy)
 $ErrorActionPreference = 'Stop'
-$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$vbsPath = Join-Path $scriptDir 'launch-codex.vbs'
+$vbsPath = Join-Path $LauncherDir 'launch-codex.vbs'
+if (-not (Test-Path -LiteralPath $vbsPath -PathType Leaf)) { throw 'Missing stable launcher' }
 
 $pkg = Get-AppxPackage -Name 'OpenAI.Codex' | Select-Object -First 1
 $iconLocation = ''
@@ -23,22 +24,21 @@ if ($pkg) {
 }
 
 $wsh = New-Object -ComObject WScript.Shell
-$legacyNames = @('Codex (Gemini).lnk')
 $dirs = @(
   [Environment]::GetFolderPath('Desktop'),
   [Environment]::GetFolderPath('Programs')
 )
 
 foreach ($dir in $dirs) {
-  foreach ($oldName in $legacyNames) {
-    $oldPath = Join-Path $dir $oldName
+  if (-not $KeepLegacy) {
+    $oldPath = Join-Path $dir 'Codex (Gemini).lnk'
     if (Test-Path $oldPath) { Remove-Item -LiteralPath $oldPath -Force -ErrorAction SilentlyContinue }
   }
   $lnkPath = Join-Path $dir 'ChatGPT (cdp).lnk'
   $sc = $wsh.CreateShortcut($lnkPath)
   $sc.TargetPath = "$env:SystemRoot\System32\wscript.exe"
   $sc.Arguments = "`"$vbsPath`""
-  $sc.WorkingDirectory = $scriptDir
+  $sc.WorkingDirectory = $LauncherDir
   $sc.Description = 'Launch ChatGPT / Codex Desktop with CDP port 9229 and Gemini subagent bridge'
   if ($iconLocation) {
     $sc.IconLocation = $iconLocation

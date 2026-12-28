@@ -132,7 +132,7 @@ function main() {
   for (const rel of CHECK_FILES) {
     run(process.execPath, ["--check", rel], PT_DIR);
   }
-  run(process.execPath, ["--test", "tests/companion-adapter-bridge.test.mjs", "tests/companion-mods.test.mjs"], PT_DIR);
+  run(process.execPath, ["--test", "tests/companion-adapter.test.mjs", "tests/companion-mods.test.mjs", "tests/external-parent-message.test.mjs"], PT_DIR);
 
   const diffRes = run("git", ["diff", `${targetRef}..HEAD`], PT_DIR);
   fs.mkdirSync(path.dirname(PATCH_FILE), { recursive: true });

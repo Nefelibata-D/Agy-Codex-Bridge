@@ -28,12 +28,29 @@ jobs:
         with:
           version: 10
 
+      - name: Validate release tag and bilingual notes
+        run: |
+          [[ "$GITHUB_REF" == refs/tags/v* ]]
+          for pkg in package.json agy-for-codex/package.json codex-for-agy/package.json codex-for-agy/plugin.json; do
+            version=$(node -p "require('./$pkg').version")
+            test "v$version" = "$GITHUB_REF_NAME"
+          done
+          notes="docs/releases/$GITHUB_REF_NAME.md"
+          grep -Fxq '## 中文' "$notes"
+          grep -Fxq '## English' "$notes"
+          cp "$notes" release-notes.md
+
       - name: Build & pack agy-for-codex tarball
         working-directory: agy-for-codex
         run: |
+          npm test
+          npm run verify:plugin
           pnpm --dir ui install --frozen-lockfile
           npm pack
+          git diff --exit-code -- ui/dist
           TARBALL=$(ls agy-for-codex-*.tgz | head -n 1)
+          tar -xzf "$TARBALL" -C "$RUNNER_TEMP"
+          node scripts/verify-plugin.mjs "$RUNNER_TEMP/package"
           cp "$TARBALL" ../agy-for-codex-latest.tgz
           mv "$TARBALL" "../${TARBALL}"
 
@@ -68,32 +85,6 @@ jobs:
             }
           }
           EOF
-
-      - name: Generate release notes
-        run: |
-          TAG="${GITHUB_REF_NAME:-v1.0.0}"
-          if [ -f "docs/releases/${TAG}.md" ]; then
-            cp "docs/releases/${TAG}.md" release-notes.md
-          else
-            TAG_NOTES=$(git for-each-ref --format='%(contents)' "refs/tags/${TAG}" | sed '/^[[:space:]]*$/d' || true)
-            if [ -n "$TAG_NOTES" ] && [ "$TAG_NOTES" != "Release ${TAG}" ]; then
-              git for-each-ref --format='%(contents)' "refs/tags/${TAG}" > release-notes.md
-            else
-              PREV_TAG=$(git tag --sort=-v:refname | grep -v "^${TAG}$" | head -n 1 || true)
-              if [ -n "$PREV_TAG" ]; then
-                COMMITS=$(git log "${PREV_TAG}..${TAG}" --no-merges --pretty=format:"- %s (%h)" || true)
-              else
-                COMMITS=$(git log -n 10 --no-merges --pretty=format:"- %s (%h)" || true)
-              fi
-              {
-                if [ -n "$COMMITS" ]; then
-                  echo "$COMMITS"
-                else
-                  echo "- Release ${TAG}"
-                fi
-              } > release-notes.md
-            fi
-          fi
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

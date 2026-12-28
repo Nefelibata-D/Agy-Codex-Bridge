@@ -66,7 +66,7 @@ node "${PLUGIN_ROOT}/scripts/codex-bridge.mjs" <command> [options] [args...]
 - `threads [--all] [--limit <n>]` — list native Codex threads.
 - `delete <jobId|--completed|--all> [--keep-thread]` — cascade delete local job records + Codex native thread (`thread/delete`).
 - `transfer --source <transcript.jsonl> [--title <name>]` — migrate an Antigravity transcript into a native Codex thread.
-- `projects` / `models` / `setup` — inspect registered Codex projects, models, and auth/runtime health.
+- `projects` / `models` / `doctor` (alias `setup`) — inspect registered Codex projects, models, and full Codex CLI / auth / Powertools readiness.
 
 ## 3. Project Alignment & Safety
 
@@ -78,7 +78,7 @@ node "${PLUGIN_ROOT}/scripts/codex-bridge.mjs" <command> [options] [args...]
 
 When a Codex worker fails, hangs, or fails to appear, inspect these locations directly instead of guessing:
 
-1. **Verify Codex binary & auth**: `node "${PLUGIN_ROOT}/scripts/codex-bridge.mjs" setup` (or `codex-for-agy setup`).
+1. **Run full health check**: `node "${PLUGIN_ROOT}/scripts/codex-bridge.mjs" doctor` (or `codex-for-agy doctor`) to verify Codex CLI, `app-server` handshake, login status, companion plugin, and Powertools flags.
 2. **Per-job execution logs**: `<workspace>/.codex-bridge/jobs/<jobId>.log` and `<workspace>/.codex-bridge/jobs/<jobId>.json` (also check `app-server-broker.json` in `<workspace>/.codex-bridge/`).
 3. **Powertools external worker state & session records**:
    - `~/.gemini/antigravity/plugin_data/agy-powertools/external-workers/sessions/<sessionId>.json`

@@ -864,7 +864,7 @@ index bbed5da..68f7e5e 100644
    try {
      const hooksPath = join(pluginRoot, 'hooks.json');
 diff --git a/lib/native-host.mjs b/lib/native-host.mjs
-index 7a41fe4..3197ea2 100644
+index 5216495..af64218 100644
 --- a/lib/native-host.mjs
 +++ b/lib/native-host.mjs
 @@ -1,7 +1,7 @@
@@ -1787,10 +1787,10 @@ index 152b485..a1c87ec 100644
          h('div',{className:'pt-mod-pop-note'},text('第三方插件，安装前请先审阅仓库源码。','Third-party plugin. Review source before installing.')));
  
 diff --git a/lib/native-ui.js b/lib/native-ui.js
-index 06af31a..97ac0c4 100644
+index 3ab3c66..fbdd0b8 100644
 --- a/lib/native-ui.js
 +++ b/lib/native-ui.js
-@@ -1745,6 +1745,8 @@
+@@ -1751,6 +1751,8 @@
        if (method === 'beta.aiTest') return 25000;
        if (method === 'beta.aiListModels' || method === 'session.exportMarkdown') return 20000;
        if (['pricing.refresh', 'update.check', 'update.autoCheck', 'update.install'].includes(method)) return 18000;
@@ -1799,7 +1799,7 @@ index 06af31a..97ac0c4 100644
        if (method === 'external.workers.send' || method === 'external.workers.list' || method === 'office.ensureLoaded') return 15000;
        if (method === 'beta.predictIntent') return 12000;
        return 10000;
-@@ -5729,7 +5731,22 @@
+@@ -5735,7 +5737,22 @@
          });
        },
        getExternalWorkerDetail: sessionId => request('external.workers.detail', { sessionId: String(sessionId || '') }, 10000),
@@ -1822,7 +1822,7 @@ index 06af31a..97ac0c4 100644
        abortExternalWorker: sessionId => {
          const id = sessionId && typeof sessionId === 'object' ? String(sessionId.sessionId ?? '').trim() : String(sessionId ?? '').trim();
          return request('external.workers.abort', { sessionId: id }, 10000);
-@@ -5785,10 +5802,38 @@
+@@ -5791,10 +5808,38 @@
            return res;
          });
        },
@@ -1864,7 +1864,7 @@ index 06af31a..97ac0c4 100644
        openExternalSubagent, closeExternalSubagent, activateAuxSubagentTab, deactivateAuxSubagentTab, isAuxSubagentSelected, auxSubagentMeta, setAuxSubagentMeta, expandExternalSubagentFullscreen, dockExternalSubagent, selectAuxSubagent, activeAuxSubagent, getAuxPaneWidth, setAuxPaneWidth, consumeRequestedExternalSubagent, externalReturnPath, returnFromPowertools,
        openNativeSettings, cancelAutoSwitch, openManagementTab, consumeRequestedTab, managementNavigationRevision:()=>managementNavigationRevision, isTurnRunning, navigateTurn:turn=>adapter.navigateTurn?.(turn),
        subscribe:listener=>{listeners.add(listener);return()=>listeners.delete(listener);}, revision:()=>revision });
-@@ -13186,7 +13231,16 @@
+@@ -13368,7 +13413,16 @@
          if (closed) return;
          closed = true;
          if (activeConvDeleteCleanup === cleanup) activeConvDeleteCleanup = null;

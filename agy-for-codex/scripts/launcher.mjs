@@ -1,13 +1,8 @@
 #!/usr/bin/env node
 import { execFileSync, spawn } from 'node:child_process';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { findCodexDesktopExecutable } from './paths.mjs';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CDP_PORT = Number(process.env.CODEX_CDP_PORT || 9229);
-const BROKER_PORT = Number(process.env.AGY_CODEX_BROKER_PORT || 18929);
-
 async function isPortAlive(url) {
   try {
     const res = await fetch(url, { signal: AbortSignal.timeout(1200) });
@@ -56,8 +51,6 @@ function launchCodexDesktop(found) {
 async function main() {
   const args = new Set(process.argv.slice(2));
   const restart = args.has('--restart');
-  const foreground = args.has('--foreground');
-
   const found = findCodexDesktopExecutable();
   if (!found) {
     throw new Error(
@@ -76,27 +69,6 @@ async function main() {
     }
     launchCodexDesktop(found);
     console.log(`[launcher] Launched Codex with --remote-debugging-port=${CDP_PORT}`);
-  }
-
-  const brokerAlive = await isPortAlive(`http://127.0.0.1:${BROKER_PORT}/health`);
-  const hostScript = path.join(__dirname, 'cdp-host.mjs');
-  if (brokerAlive && !foreground) {
-    console.log(`[launcher] Broker/CDP host already running on 127.0.0.1:${BROKER_PORT}`);
-    return;
-  }
-
-  if (foreground) {
-    console.log('[launcher] Starting cdp-host in foreground...');
-    const p = spawn(process.execPath, [hostScript], { stdio: 'inherit' });
-    p.on('exit', (code) => process.exit(code ?? 0));
-  } else {
-    const p = spawn(process.execPath, [hostScript], {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true
-    });
-    p.unref();
-    console.log(`[launcher] Started cdp-host daemon in background (broker port ${BROKER_PORT})`);
   }
 }
 

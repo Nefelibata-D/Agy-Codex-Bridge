@@ -37,7 +37,8 @@ switch (cmd) {
 
 Usage:
   codex-for-agy install [--plugin-only]   Install companion plugin + patched Agy Powertools
-  codex-for-agy setup                     Verify local Codex CLI / Desktop & login status
+  codex-for-agy doctor                    Full health check (Codex CLI, login, plugin, Powertools)
+  codex-for-agy setup                     Alias for doctor
   codex-for-agy update [--check]          Check/install latest codex-for-agy release & replay patch
   codex-for-agy uninstall [--with-powertools]
 `);

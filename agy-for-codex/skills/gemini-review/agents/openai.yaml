@@ -3,4 +3,4 @@ interface:
   short_description: "Run read-only plan-mode code, diff, and architecture reviews"
   icon_small: "./assets/gemini-review.svg"
   icon_large: "./assets/gemini-review.svg"
-  default_prompt: "Ask Gemini in plan mode to review my current changes for bugs, regressions, and architectural risks."
+  default_prompt: "Use $gemini-review to get an independent read-only Gemini review of my current diff."

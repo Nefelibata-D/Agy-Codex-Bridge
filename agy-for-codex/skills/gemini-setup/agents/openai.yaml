@@ -1,0 +1,4 @@
+interface:
+  display_name: "Gemini Setup"
+  short_description: "Check the local Gemini bridge and optional sidebar"
+  default_prompt: "Use $gemini-setup to check the Antigravity plugin and explain any missing prerequisites."

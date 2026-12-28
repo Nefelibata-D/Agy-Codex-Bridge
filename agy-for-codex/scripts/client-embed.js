@@ -41,6 +41,16 @@
   let activeTabPanel = null;
   let unmountReact = null;
   const snapListeners = new Set();
+  const events = new AbortController();
+  const timers = new Set();
+  function schedule(callback, ms) {
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      callback();
+    }, ms);
+    timers.add(timer);
+    return timer;
+  }
 
   let reqSeq = 1;
   const pendingReplies = new Map();
@@ -60,14 +70,14 @@
         return;
       }
       const reqId = `req-${reqSeq++}`;
-      pendingReplies.set(reqId, { resolve, reject });
-      window.__agyEmbedAction(JSON.stringify({ reqId, path: apiPath, method, body }));
-      setTimeout(() => {
+      const timer = schedule(() => {
         if (pendingReplies.has(reqId)) {
           pendingReplies.delete(reqId);
           reject(new Error('Request timeout'));
         }
       }, 60000);
+      pendingReplies.set(reqId, { resolve, reject, timer });
+      window.__agyEmbedAction(JSON.stringify({ reqId, path: apiPath, method, body }));
     });
   };
 
@@ -75,6 +85,8 @@
     const entry = pendingReplies.get(msg?.reqId);
     if (!entry) return;
     pendingReplies.delete(msg.reqId);
+    clearTimeout(entry.timer);
+    timers.delete(entry.timer);
     if (msg.ok) entry.resolve(msg.data);
     else entry.reject(new Error(msg.error || 'Unknown error'));
   };
@@ -441,7 +453,7 @@
     if (bar.getAttribute('data-open') === 'true' && !bar.contains(e.target)) {
       bar.setAttribute('data-open', 'false');
     }
-  });
+  }, { signal: events.signal });
 
   function getLocale() {
     try {
@@ -522,7 +534,7 @@
         : null;
       if (toggleBtn) {
         toggleBtn.click();
-        setTimeout(() => mountIntoPanel(findNativeRightTabPanel(), taskId), 200);
+        schedule(() => mountIntoPanel(findNativeRightTabPanel(), taskId), 200);
         return;
       }
     }
@@ -1173,7 +1185,7 @@
     };
     tasks = [demoTask, ...prevTasks];
     render();
-    setTimeout(() => {
+    schedule(() => {
       tasks = tasks.filter((t) => t.id !== 'agy-demo-preview');
       render();
     }, Math.max(1500, Number(durationMs) || 5000));
@@ -1428,41 +1440,23 @@
           if (perm && perm.id) {
             const actions = document.createElement('span');
             actions.className = 'agy-pill-actions';
-            const allowOpt =
-              (Array.isArray(perm.options) &&
-                (perm.options.find((o) => o.kind === 'allow_once' || o.kind === 'allow_always') || perm.options[0])) ||
-              null;
-            const denyOpt =
-              (Array.isArray(perm.options) && perm.options.find((o) => o.kind === 'reject_once' || o.kind === 'reject_always')) ||
-              null;
-            if (allowOpt) {
-              const allowBtn = document.createElement('button');
-              allowBtn.type = 'button';
-              allowBtn.className = 'agy-pill-act-btn allow';
-              allowBtn.textContent = tr('允许', 'Allow');
-              allowBtn.addEventListener('click', (e) => {
+            // Persistent choices require reviewing the named option on the full card.
+            for (const kind of ['allow_once', 'reject_once']) {
+              const matches = perm.options.filter((o) => o.kind === kind);
+              if (matches.length !== 1 || !matches[0].optionId) continue;
+              const { optionId } = matches[0];
+              const allow = kind === 'allow_once';
+              const button = document.createElement('button');
+              button.type = 'button';
+              button.className = allow ? 'agy-pill-act-btn allow' : 'agy-pill-act-btn';
+              button.textContent = allow ? tr('允许一次', 'Allow once') : tr('拒绝一次', 'Deny once');
+              button.addEventListener('click', (e) => {
                 e.stopPropagation();
-                window
-                  .__agyHostApi(`/permissions/${encodeURIComponent(perm.id)}/resolve`, 'POST', {
-                    optionId: allowOpt.optionId
-                  })
+                window.__agyHostApi(`/permissions/${encodeURIComponent(perm.id)}/resolve`, 'POST', { optionId })
                   .catch(() => {});
               });
-              actions.appendChild(allowBtn);
+              actions.appendChild(button);
             }
-            const denyBtn = document.createElement('button');
-            denyBtn.type = 'button';
-            denyBtn.className = 'agy-pill-act-btn';
-            denyBtn.textContent = tr('拒绝', 'Deny');
-            denyBtn.addEventListener('click', (e) => {
-              e.stopPropagation();
-              window
-                .__agyHostApi(`/permissions/${encodeURIComponent(perm.id)}/resolve`, 'POST', {
-                  optionId: denyOpt ? denyOpt.optionId : null
-                })
-                .catch(() => {});
-            });
-            actions.appendChild(denyBtn);
             row.appendChild(actions);
           }
           row.addEventListener('click', (e) => {
@@ -1506,6 +1500,13 @@
   }
 
   window.__agyCodexCleanup = () => {
+    events.abort();
+    clearTimeout(convProbeTimer);
+    for (const timer of timers) clearTimeout(timer);
+    for (const timer of delayedPermAlertTimers.values()) clearTimeout(timer);
+    for (const { reject } of pendingReplies.values()) reject(new Error('Sidebar reloaded'));
+    pendingReplies.clear();
+    snapListeners.clear();
     themeObs.disconnect();
     domObs.disconnect();
     document.removeEventListener('click', onChatAgyToolClick, false);
@@ -1528,7 +1529,7 @@
     bar.remove();
   };
 
-  window.addEventListener('agy-locale-change', () => render());
+  window.addEventListener('agy-locale-change', () => render(), { signal: events.signal });
   sampleHostTokens();
   detectActiveConversation();
   render();

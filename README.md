@@ -16,7 +16,7 @@ Google Antigravity (Gemini) 与 OpenAI Codex Desktop 的跨平台双向桥接套
 
 | 组件 | 方向 | 协议与机制 | 安装命令 |
 | :--- | :--- | :--- | :--- |
-| [`agy-for-codex`](./agy-for-codex) | Codex Desktop → Antigravity (Gemini) | `agy acp` (JSON-RPC 2.0) + MCP + Light-DOM CDP | `agy-for-codex setup` |
+| [`agy-for-codex`](./agy-for-codex) | Codex Desktop → Antigravity (Gemini) | `agy acp` (JSON-RPC 2.0) + MCP + Light-DOM CDP | Codex Marketplace |
 | [`codex-for-agy`](./codex-for-agy) | Antigravity → OpenAI Codex | `codex app-server` (JSON-RPC 2.0) + Powertools 适配器 | `codex-for-agy install` |
 
 两个组件相互独立，可按需单独安装或同时安装。
@@ -32,7 +32,25 @@ Google Antigravity (Gemini) 与 OpenAI Codex Desktop 的跨平台双向桥接套
 
 ### 1. Codex → Gemini (`agy-for-codex`)
 
-> **前置检查**：先在终端执行 `agy --version` 确认已安装并登录 Antigravity CLI（未安装请先从 https://antigravity.google/download 安装并运行 `agy` 登录）。
+#### 推荐通过 Codex Marketplace 安装
+
+先安装 [Antigravity CLI](https://antigravity.google/download) 并在终端运行一次 `agy` 登录。`agy --version` 只检查命令是否可用。
+
+```bash
+codex plugin marketplace add Nefelibata-D/Agy-Codex-Bridge
+codex plugin add agy-for-codex@agy-codex-bridge
+```
+
+安装后用 `$gemini-setup` 检查环境，需要侧栏时再创建 CDP 启动器。请勿同时执行全局 npm 的 `setup`。从旧版迁移时，请先结束旧任务，退出旧 Broker 并重建一次快捷方式。详见[升级和侧栏刷新](./agy-for-codex/README.md#升级和侧栏刷新)。
+
+Git 来源升级时运行以下命令。使用本地源码作为来源时，先更新本地目录，跳过第一行。
+
+```bash
+codex plugin marketplace upgrade agy-codex-bridge
+codex plugin add agy-for-codex@agy-codex-bridge
+```
+
+#### 可选的 npm 全局安装
 
 ```bash
 npm install -g https://github.com/Nefelibata-D/Agy-Codex-Bridge/releases/latest/download/agy-for-codex-latest.tgz
@@ -65,8 +83,7 @@ codex-for-agy setup
 
 ```bash
 agy-for-codex setup [--no-shortcut]     # 写入 MCP 配置、技能与系统快捷方式
-agy-for-codex launch [--restart]        # 以 CDP 端口启动 Codex 并挂载后台宿主
-agy-for-codex update [--check]          # 检查 GitHub Releases 并自动更新
+agy-for-codex launch [--restart]        # 以 CDP 端口启动 Codex，后台服务由 MCP 管理
 agy-for-codex doctor                    # 诊断环境、路径、配置与端口状态
 agy-for-codex uninstall [--purge]       # 移除配置与快捷方式（--purge 同时清理状态目录）
 ```
@@ -75,7 +92,7 @@ agy-for-codex uninstall [--purge]       # 移除配置与快捷方式（--purge 
 
 ```bash
 codex-for-agy install [--plugin-only]   # 安装插件及 Powertools 补丁
-codex-for-agy setup                     # 检查本地 Codex 可执行文件与登录状态
+codex-for-agy doctor                    # 检查 Codex、登录状态、伴随插件和 Powertools
 codex-for-agy update                    # 同步上游 Agy Powertools 并重放补丁
 codex-for-agy uninstall [--with-powertools]
 ```
@@ -83,8 +100,8 @@ codex-for-agy uninstall [--with-powertools]
 ## 核心能力
 
 ### `agy-for-codex`
-- **MCP 工具集**：向 Codex 暴露 `agy_run`、`agy_status`、`agy_steer`、`agy_cancel`、`agy_list`、`agy_logs`，支持轻量进度监督、运行中插话纠偏与断线状态恢复。
-- **权限审核流**：`auto` 模式自动放行；`default` / `accept-edits` / `plan` 模式挂起 `session/request_permission`，在 UI 弹出编号审批卡片并顺延等待超时。
+- **MCP 工具集**：`agy_run`、`agy_status`、`agy_wait`、`agy_permission`、`agy_steer`、`agy_cancel`、`agy_list` 和 `agy_logs` 均返回结构化结果。新任务需提供 `prompt`、`cwd` 和 `name`，续接任务沿用原目录。
+- **权限审核流**：派发任务前确认权限模式。审批绑定 `taskId` 和 `permId`，桥接层自动审批仅限唯一的一次性允许选项。
 - **原生界面集成**：以 Light-DOM 复用 Codex 主题变量，集成至右侧「打开」网格与「摘要」抽屉；支持中英文自动适配与手动切换、上下文缓存命中率统计、定时等待与后台任务输出查看。
 
 ### `codex-for-agy`
@@ -99,7 +116,7 @@ codex-for-agy uninstall [--with-powertools]
 安装并配置 https://github.com/Nefelibata-D/Agy-Codex-Bridge（适配当前操作系统）：
 1. 检查 Node.js (>=22)、codex、agy、git 可用性。
 2. 确认需要安装的组件：agy-for-codex、codex-for-agy 或全部。
-3. 安装 agy-for-codex：执行 npm install -g https://github.com/Nefelibata-D/Agy-Codex-Bridge/releases/latest/download/agy-for-codex-latest.tgz && agy-for-codex setup && agy-for-codex doctor。
+3. 安装 agy-for-codex 时，先检查 codex plugin marketplace list。没有 agy-codex-bridge 时运行 codex plugin marketplace add Nefelibata-D/Agy-Codex-Bridge。然后运行 codex plugin add agy-for-codex@agy-codex-bridge。无需额外注册全局 MCP。
 4. 安装 codex-for-agy：执行 npm install -g https://github.com/Nefelibata-D/Agy-Codex-Bridge/releases/latest/download/codex-for-agy-latest.tgz && codex-for-agy install && codex-for-agy setup。
 5. 禁止修改官方客户端安装目录（WindowsApps / .app / app.asar）。完成后输出检查结果。
 ```

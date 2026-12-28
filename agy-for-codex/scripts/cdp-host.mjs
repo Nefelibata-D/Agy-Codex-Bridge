@@ -5,12 +5,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AgyAcpManager } from './agy-acp.mjs';
+import { brokerIdentity, busyManager, createHandoffKey, handoffStatus } from './broker-lifecycle.mjs';
 import { findCodexNotificationSound, getBrokerLogFile } from './paths.mjs';
-import { UpdateManager } from './updater.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CDP_PORT = Number(process.env.CODEX_CDP_PORT || 9229);
 const BROKER_PORT = Number(process.env.AGY_CODEX_BROKER_PORT || 18929);
+let handoffKey;
+let draining = false;
+let inFlight = 0;
+let hasDraft = false;
+const busy = () => hasDraft || inFlight > 0 || busyManager(manager);
 const BROKER_LOG_FILE = getBrokerLogFile();
 const MAX_BROKER_LOG_BYTES = 2 * 1024 * 1024;
 
@@ -41,6 +46,16 @@ process.on('unhandledRejection', (reason) => {
 });
 const EMBED_SCRIPT_PATH = path.join(__dirname, 'client-embed.js');
 const UI_DIST_DIR = path.resolve(__dirname, '..', 'ui', 'dist');
+const UI_JS = path.join(UI_DIST_DIR, 'assets', 'app.js');
+const UI_CSS = path.join(UI_DIST_DIR, 'assets', 'app.css');
+const UI_FILES = [path.join(UI_DIST_DIR, 'index.html'), UI_JS, UI_CSS, EMBED_SCRIPT_PATH];
+
+function missingUiFiles() {
+  return UI_FILES.filter((file) => {
+    const info = fs.statSync(file, { throwIfNoEntry: false });
+    return !info?.isFile() || info.size === 0;
+  });
+}
 
 const manager = new AgyAcpManager({
   defaultCwd: process.env.AGY_DEFAULT_CWD || process.cwd(),
@@ -49,11 +64,6 @@ const manager = new AgyAcpManager({
 });
 manager.on('stderr', (text) => console.warn('[agy-acp stderr]', text));
 manager.on('exit', ({ code, signal }) => console.warn(`[agy-acp exit] code=${code} signal=${signal}`));
-
-const updater = new UpdateManager(() => scheduleBroadcast());
-setTimeout(() => {
-  updater.check({ force: false }).catch(() => {});
-}, 3500);
 
 /** @type {Set<http.ServerResponse>} */
 const sseClients = new Set();
@@ -153,13 +163,15 @@ function buildSnapshot() {
   return {
     ...manager.getSnapshot(),
     activeConversation,
-    updateState: updater.getState()
+    pluginVersion: brokerIdentity.version
   };
 }
 
 /** @type {WebSocket | null} */
 let cdpWs = null;
 let cdpTargetId = null;
+let documentScriptId;
+let sidebarInjected = false;
 let cdpMsgId = 1;
 const cdpPending = new Map();
 let cdpPushTimer = null;
@@ -219,19 +231,33 @@ async function pushSummaryToPage() {
 }
 
 async function injectEmbedShell() {
-  if (!fs.existsSync(EMBED_SCRIPT_PATH)) return;
-  const cssPath = path.join(UI_DIST_DIR, 'assets', 'app.css');
-  const jsPath = path.join(UI_DIST_DIR, 'assets', 'app.js');
-  const uiCss = fs.existsSync(cssPath) ? fs.readFileSync(cssPath, 'utf8') : '';
-  const uiJs = fs.existsSync(jsPath) ? fs.readFileSync(jsPath, 'utf8') : '';
+  const missing = missingUiFiles();
+  if (missing.length) throw new Error(`Missing or empty sidebar files: ${missing.join(', ')}`);
+  const uiCss = fs.readFileSync(UI_CSS, 'utf8');
+  const uiJs = fs.readFileSync(UI_JS, 'utf8');
   const embedJs = fs.readFileSync(EMBED_SCRIPT_PATH, 'utf8');
   const bundle = `window.__AGY_UI_CSS__ = ${JSON.stringify(uiCss)};\n${uiJs}\n${embedJs}`;
 
   await cdpCall('Runtime.enable');
   await cdpCall('Page.enable');
   await cdpCall('Runtime.addBinding', { name: '__agyEmbedAction' });
-  await cdpCall('Page.addScriptToEvaluateOnNewDocument', { source: bundle });
-  await cdpCall('Runtime.evaluate', { expression: bundle, silent: false });
+  if (documentScriptId) {
+    await cdpCall('Page.removeScriptToEvaluateOnNewDocument', { identifier: documentScriptId });
+  }
+  const source = `if (window === window.top) window.addEventListener('DOMContentLoaded', () => {\n${bundle}\n}, { once: true });`;
+  documentScriptId = (await cdpCall('Page.addScriptToEvaluateOnNewDocument', { source })).identifier;
+  sidebarInjected = false;
+  const mounted = await cdpCall('Runtime.evaluate', {
+    expression: `(async () => {
+      if (document.readyState === 'loading') await new Promise(done => window.addEventListener('DOMContentLoaded', done, { once: true }));
+      ${bundle}
+      return typeof window.__agyEmbedSync === 'function';
+    })()`, awaitPromise: true, returnByValue: true
+  });
+  if (mounted.exceptionDetails || mounted.result?.value !== true) {
+    throw new Error(mounted.exceptionDetails?.exception?.description || 'Sidebar injection failed');
+  }
+  sidebarInjected = true;
   await pushSummaryToPage();
   console.log(`[cdp-host] Mounted Light-DOM native-token React UI into Codex Desktop (target=${cdpTargetId})`);
 }
@@ -250,7 +276,7 @@ function openExternalTarget(target) {
   }
   if (process.platform === 'win32') {
     const escaped = clean.replace(/'/g, "''");
-    const p = spawn('powershell.exe', ['-NoProfile', '-Command', `Start-Process -LiteralPath '${escaped}'`], {
+    const p = spawn('powershell.exe', ['-NoProfile', '-Command', `Start-Process -FilePath '${escaped}'`], {
       detached: true,
       stdio: 'ignore',
       windowsHide: true
@@ -336,6 +362,10 @@ async function handleEmbedAction(raw) {
   try {
     const url = new URL(apiPath, 'http://127.0.0.1');
     const p = url.pathname;
+    if (method === 'POST' && p === '/sidebar/draft') {
+      hasDraft = body.hasDraft === true;
+      return;
+    }
     if (method === 'GET' && p === '/snapshot') return reply(true, buildSnapshot());
     if (method === 'GET' && p === '/sound/approval') return reply(true, getApprovalSoundPayload());
     if (method === 'POST' && p === '/active-conversation') {
@@ -393,21 +423,6 @@ async function handleEmbedAction(raw) {
     }
     if (method === 'POST' && p === '/open-external') {
       return reply(true, openExternalTarget(body?.target || ''));
-    }
-    if (method === 'POST' && p === '/update/check') {
-      return reply(true, await updater.check({ force: true }));
-    }
-    if (method === 'POST' && p === '/update/config') {
-      return reply(true, updater.setAutoCheck(body?.autoCheck !== false));
-    }
-    if (method === 'POST' && p === '/update/apply') {
-      return reply(true, await updater.applyUpdate({ onReloadUi: () => injectEmbedShell() }));
-    }
-    if (method === 'POST' && p === '/update/dismiss') {
-      return reply(true, updater.dismiss());
-    }
-    if (method === 'POST' && p === '/update/simulate') {
-      return reply(true, updater.simulate(body?.phase || 'available'));
     }
     if (method === 'POST' && p.startsWith('/permissions/') && p.endsWith('/resolve')) {
       const permId = decodeURIComponent(p.slice('/permissions/'.length, -'/resolve'.length));
@@ -469,14 +484,20 @@ async function tryConnectCdp() {
       }
       return;
     }
+    if (data.method === 'Runtime.executionContextsCleared') hasDraft = false;
     if (data.method === 'Runtime.bindingCalled' && data.params?.name === '__agyEmbedAction') {
-      handleEmbedAction(data.params.payload);
+      if (draining) return;
+      inFlight++;
+      handleEmbedAction(data.params.payload).finally(() => { inFlight--; });
     }
   });
   ws.addEventListener('close', () => {
     if (cdpWs === ws) {
       cdpWs = null;
       cdpTargetId = null;
+      documentScriptId = undefined;
+      sidebarInjected = false;
+      hasDraft = false;
     }
     for (const { reject } of cdpPending.values()) reject(new Error('CDP closed'));
     cdpPending.clear();
@@ -552,6 +573,29 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', `http://127.0.0.1:${BROKER_PORT}`);
   const p = url.pathname;
 
+  if (draining) return sendJson(res, 503, { error: 'Broker is switching versions' });
+  if (p === '/broker/handoff') {
+    if (req.method !== 'POST' || req.headers.origin || req.headers['content-type'] !== 'application/json') {
+      res.writeHead(403).end();
+      return;
+    }
+    try {
+      const request = await readBody(req);
+      // Check again after reading the body. No await between the idle check and shutdown.
+      const status = draining ? 409 : handoffStatus(request, handoffKey, busy());
+      if (status !== 200) return sendJson(res, status, { released: false });
+      manager.shutdown({ requireSave: true });
+      draining = true;
+      server.close();
+      for (const client of sseClients) client.end();
+      cdpWs?.close();
+      res.setHeader('Connection', 'close');
+      res.once('close', () => process.exit(0));
+      return sendJson(res, 200, { released: true });
+    } catch (err) {
+      return sendJson(res, 500, { error: err.message });
+    }
+  }
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
       'Access-Control-Allow-Origin': '*',
@@ -585,187 +629,196 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && p === '/health') {
       return sendJson(res, 200, {
         ok: true,
+        ...brokerIdentity,
+        busy: busy(),
+        hasDraft,
+        strictPermissions: true,
         cdpConnected: Boolean(cdpWs && cdpWs.readyState === WebSocket.OPEN),
+        sidebarInjected,
         cdpPort: CDP_PORT,
         agentInfo: manager.agentInfo,
         taskCount: manager.tasks.size,
-        uiBuilt: fs.existsSync(path.join(UI_DIST_DIR, 'index.html'))
+        uiBuilt: missingUiFiles().length === 0
       });
     }
-    if (req.method === 'POST' && p === '/reload-ui') {
-      await injectEmbedShell();
-      return sendJson(res, 200, { ok: true });
+    inFlight++;
+    try {
+      return await handleRequest(req, res, url, p);
+    } finally {
+      inFlight--;
     }
-    if (req.method === 'POST' && p === '/codex/insert') {
-      const body = await readBody(req);
-      const text = JSON.stringify(String(body.text || ''));
-      await cdpCall('Runtime.evaluate', {
-        expression: `window.__agyEmbedInsert && window.__agyEmbedInsert(${text});`,
-        silent: true
-      }).catch(() => {});
-      return sendJson(res, 200, { ok: true });
-    }
-    if (req.method === 'POST' && p === '/codex/close') {
-      await cdpCall('Runtime.evaluate', {
-        expression: `window.__agyEmbedClose && window.__agyEmbedClose();`,
-        silent: true
-      }).catch(() => {});
-      return sendJson(res, 200, { ok: true });
-    }
-    if (req.method === 'GET' && p === '/snapshot') {
-      return sendJson(res, 200, buildSnapshot());
-    }
-    if (req.method === 'GET' && p === '/sound/approval') {
-      return sendJson(res, 200, getApprovalSoundPayload());
-    }
-    if (req.method === 'POST' && p === '/warmup') {
-      return sendJson(res, 200, await manager.warmupMetadata());
-    }
-    if (req.method === 'GET' && p === '/logs') {
-      return sendJson(res, 200, { logs: manager.getLogs() });
-    }
-    if (req.method === 'GET' && p === '/sessions') {
-      const cwd = url.searchParams.get('cwd') || undefined;
-      return sendJson(res, 200, { sessions: await manager.listRemoteSessions(cwd) });
-    }
-    if (req.method === 'POST' && p === '/sessions/load') {
-      const body = await readBody(req);
-      return sendJson(res, 200, await manager.loadSession(body));
-    }
-    if (req.method === 'GET' && p === '/tasks') {
-      return sendJson(res, 200, { tasks: manager.listTasks() });
-    }
-    if (req.method === 'POST' && p === '/tasks') {
-      const body = await readBody(req);
-      const parentConv = resolveParentConversationForTask(body);
-      const task = await manager.startTask({
-        prompt: body.prompt,
-        name: body.name,
-        title: body.title,
-        cwd: body.cwd,
-        additionalDirectories: body.additionalDirectories,
-        model: body.model,
-        mode: body.mode,
-        thoughtLevel: body.thoughtLevel,
-        systemPromptAppend: body.systemPromptAppend,
-        embeddedContext: body.embeddedContext,
-        taskId: body.taskId,
-        sessionId: body.sessionId,
-        parentConversationId: parentConv.id,
-        parentConversationTitle: parentConv.title,
-        source: body.source || 'mcp'
-      });
-      if (body.wait) {
-        return sendJson(res, 200, await manager.waitTask(task.id, Number(body.timeoutMs) || 180000));
-      }
-      return sendJson(res, 200, task);
-    }
-    if (req.method === 'POST' && p === '/file/read') {
-      const body = await readBody(req);
-      return sendJson(res, 200, readLocalFilePreview(body?.path || ''));
-    }
-    if (req.method === 'POST' && p === '/open-external') {
-      const body = await readBody(req);
-      return sendJson(res, 200, openExternalTarget(body?.target || ''));
-    }
-    if (req.method === 'POST' && p === '/update/check') {
-      return sendJson(res, 200, await updater.check({ force: true }));
-    }
-    if (req.method === 'POST' && p === '/update/config') {
-      const body = await readBody(req);
-      return sendJson(res, 200, updater.setAutoCheck(body?.autoCheck !== false));
-    }
-    if (req.method === 'POST' && p === '/update/apply') {
-      return sendJson(res, 200, await updater.applyUpdate({ onReloadUi: () => injectEmbedShell() }));
-    }
-    if (req.method === 'POST' && p === '/update/dismiss') {
-      return sendJson(res, 200, updater.dismiss());
-    }
-    if (req.method === 'POST' && p === '/update/simulate') {
-      const body = await readBody(req);
-      return sendJson(res, 200, updater.simulate(body?.phase || 'available'));
-    }
-    if (req.method === 'POST' && p.startsWith('/permissions/') && p.endsWith('/resolve')) {
-      const permId = decodeURIComponent(p.slice('/permissions/'.length, -'/resolve'.length));
-      const body = await readBody(req);
-      return sendJson(res, 200, manager.resolvePermission(permId, body?.optionId ?? null, { resolvedBy: body?.resolvedBy || 'ui' }));
-    }
-    if (req.method === 'DELETE' && p === '/tasks') {
-      return sendJson(res, 200, await manager.clearAllTasks());
-    }
-    if (req.method === 'POST' && p === '/tasks/wait') {
-      const body = await readBody(req);
-      return sendJson(res, 200, await manager.waitAnyTasks(body?.taskIds || null, Number(body?.timeoutMs) || 120000));
-    }
-    if (p.startsWith('/tasks/')) {
-      const rest = p.slice('/tasks/'.length);
-      const [rawId, sub, rawThird, fourth] = rest.split('/');
-      const id = decodeURIComponent(rawId || '');
-      if (req.method === 'GET' && !sub) {
-        const task = manager.getTask(id);
-        return task ? sendJson(res, 200, task) : sendJson(res, 404, { error: `Unknown task: ${id}` });
-      }
-      if (req.method === 'DELETE' && !sub) {
-        return sendJson(res, 200, await manager.closeTask(id));
-      }
-      if (req.method === 'GET' && sub === 'logs') {
-        return sendJson(res, 200, { logs: manager.getLogs(id) });
-      }
-      if (req.method === 'POST' && sub === 'messages' && !rawThird) {
-        const body = await readBody(req);
-        return sendJson(res, 200, await manager.postChildMessage(id, body || {}));
-      }
-      if (req.method === 'POST' && sub === 'messages' && rawThird && fourth === 'withdraw') {
-        const msgId = decodeURIComponent(rawThird);
-        return sendJson(res, 200, manager.withdrawChildQuestion(id, msgId));
-      }
-      if (req.method === 'POST' && sub === 'wait') {
-        const body = await readBody(req);
-        return sendJson(res, 200, await manager.waitTask(id, Number(body.timeoutMs) || 120000));
-      }
-      if (req.method === 'POST' && sub === 'cancel') {
-        return sendJson(res, 200, await manager.cancelTask(id));
-      }
-      if (req.method === 'POST' && sub === 'steer') {
-        const body = await readBody(req);
-        const steered = await manager.steerTask(id, body.prompt, { source: body.source || 'mcp' });
-        if (body.wait) {
-          return sendJson(res, 200, await manager.waitTask(id, Number(body.timeoutMs || 180000)));
-        }
-        return sendJson(res, 200, steered);
-      }
-      if (req.method === 'POST' && sub === 'permission') {
-        const body = await readBody(req);
-        const result = manager.resolveTaskPermission(id, {
-          permId: body?.permId || null,
-          decision: body?.decision || null,
-          optionId: body?.optionId || null,
-          resolvedBy: body?.resolvedBy || 'codex'
-        });
-        if (body?.wait && result.task?.status === 'running') {
-          const awaited = await manager.waitTask(id, Number(body?.timeoutMs || 180000));
-          return sendJson(res, 200, { ...result, task: awaited });
-        }
-        return sendJson(res, 200, result);
-      }
-      if (req.method === 'POST' && sub === 'fork') {
-        const body = await readBody(req);
-        return sendJson(res, 200, await manager.forkTask(id, body.cwd));
-      }
-      if (req.method === 'POST' && sub === 'config') {
-        const body = await readBody(req);
-        return sendJson(res, 200, await manager.setTaskConfig(id, body));
-      }
-    }
-
-    if (req.method === 'GET' && serveStatic(p, res)) return;
-    return sendJson(res, 404, { error: 'Not found' });
   } catch (err) {
     return sendJson(res, 500, { error: err.message || String(err) });
   }
 });
 
+async function handleRequest(req, res, url, p) {
+  if (req.method === 'POST' && p === '/reload-ui') {
+    await injectEmbedShell();
+    return sendJson(res, 200, { ok: true });
+  }
+  if (req.method === 'POST' && p === '/codex/insert') {
+    const body = await readBody(req);
+    const text = JSON.stringify(String(body.text || ''));
+    await cdpCall('Runtime.evaluate', {
+      expression: `window.__agyEmbedInsert && window.__agyEmbedInsert(${text});`,
+      silent: true
+    }).catch(() => {});
+    return sendJson(res, 200, { ok: true });
+  }
+  if (req.method === 'POST' && p === '/codex/close') {
+    await cdpCall('Runtime.evaluate', {
+      expression: `window.__agyEmbedClose && window.__agyEmbedClose();`,
+      silent: true
+    }).catch(() => {});
+    return sendJson(res, 200, { ok: true });
+  }
+  if (req.method === 'GET' && p === '/snapshot') {
+    return sendJson(res, 200, buildSnapshot());
+  }
+  if (req.method === 'GET' && p === '/sound/approval') {
+    return sendJson(res, 200, getApprovalSoundPayload());
+  }
+  if (req.method === 'POST' && p === '/warmup') {
+    return sendJson(res, 200, await manager.warmupMetadata());
+  }
+  if (req.method === 'GET' && p === '/logs') {
+    return sendJson(res, 200, { logs: manager.getLogs() });
+  }
+  if (req.method === 'GET' && p === '/sessions') {
+    const cwd = url.searchParams.get('cwd') || undefined;
+    return sendJson(res, 200, { sessions: await manager.listRemoteSessions(cwd) });
+  }
+  if (req.method === 'POST' && p === '/sessions/load') {
+    const body = await readBody(req);
+    return sendJson(res, 200, await manager.loadSession(body));
+  }
+  if (req.method === 'GET' && p === '/tasks') {
+    return sendJson(res, 200, { tasks: manager.listTasks() });
+  }
+  if (req.method === 'POST' && p === '/tasks') {
+    const body = await readBody(req);
+    const parentConv = resolveParentConversationForTask(body);
+    const task = await manager.startTask({
+      prompt: body.prompt,
+      name: body.name,
+      title: body.title,
+      cwd: body.cwd,
+      additionalDirectories: body.additionalDirectories,
+      model: body.model,
+      mode: body.mode,
+      thoughtLevel: body.thoughtLevel,
+      systemPromptAppend: body.systemPromptAppend,
+      embeddedContext: body.embeddedContext,
+      taskId: body.taskId,
+      sessionId: body.sessionId,
+      parentConversationId: parentConv.id,
+      parentConversationTitle: parentConv.title,
+      source: body.source || 'mcp'
+    });
+    if (body.wait) {
+      return sendJson(res, 200, await manager.waitTask(task.id, Number(body.timeoutMs) || 180000));
+    }
+    return sendJson(res, 200, task);
+  }
+  if (req.method === 'POST' && p === '/file/read') {
+    const body = await readBody(req);
+    return sendJson(res, 200, readLocalFilePreview(body?.path || ''));
+  }
+  if (req.method === 'POST' && p === '/open-external') {
+    const body = await readBody(req);
+    return sendJson(res, 200, openExternalTarget(body?.target || ''));
+  }
+  if (req.method === 'POST' && p.startsWith('/permissions/') && p.endsWith('/resolve')) {
+    const permId = decodeURIComponent(p.slice('/permissions/'.length, -'/resolve'.length));
+    const body = await readBody(req);
+    return sendJson(res, 200, manager.resolvePermission(permId, body?.optionId ?? null, { resolvedBy: body?.resolvedBy || 'ui' }));
+  }
+  if (req.method === 'DELETE' && p === '/tasks') {
+    return sendJson(res, 200, await manager.clearAllTasks());
+  }
+  if (req.method === 'POST' && p === '/tasks/wait') {
+    const body = await readBody(req);
+    return sendJson(res, 200, await manager.waitAnyTasks(body?.taskIds || null, Number(body?.timeoutMs) || 120000));
+  }
+  if (p.startsWith('/tasks/')) {
+    const rest = p.slice('/tasks/'.length);
+    const [rawId, sub, rawThird, fourth] = rest.split('/');
+    const id = decodeURIComponent(rawId || '');
+    if (req.method === 'GET' && !sub) {
+      const task = manager.getTask(id);
+      return task ? sendJson(res, 200, task) : sendJson(res, 404, { error: `Unknown task: ${id}` });
+    }
+    if (req.method === 'DELETE' && !sub) {
+      return sendJson(res, 200, await manager.closeTask(id));
+    }
+    if (req.method === 'GET' && sub === 'logs') {
+      return sendJson(res, 200, { logs: manager.getLogs(id) });
+    }
+    if (req.method === 'POST' && sub === 'messages' && !rawThird) {
+      const body = await readBody(req);
+      return sendJson(res, 200, await manager.postChildMessage(id, body || {}));
+    }
+    if (req.method === 'POST' && sub === 'messages' && rawThird && fourth === 'withdraw') {
+      const msgId = decodeURIComponent(rawThird);
+      return sendJson(res, 200, manager.withdrawChildQuestion(id, msgId));
+    }
+    if (req.method === 'POST' && sub === 'wait') {
+      const body = await readBody(req);
+      return sendJson(res, 200, await manager.waitTask(id, Number(body.timeoutMs) || 120000));
+    }
+    if (req.method === 'POST' && sub === 'cancel') {
+      return sendJson(res, 200, await manager.cancelTask(id));
+    }
+    if (req.method === 'POST' && sub === 'steer') {
+      const body = await readBody(req);
+      const steered = await manager.steerTask(id, body.prompt, { source: body.source || 'mcp' });
+      if (body.wait) {
+        return sendJson(res, 200, await manager.waitTask(id, Number(body.timeoutMs || 180000)));
+      }
+      return sendJson(res, 200, steered);
+    }
+    if (req.method === 'POST' && sub === 'permission') {
+      const body = await readBody(req);
+      const result = manager.resolveTaskPermission(id, {
+        permId: body?.permId || null,
+        decision: body?.decision || null,
+        optionId: body?.optionId ?? null,
+        resolvedBy: body?.resolvedBy || 'codex'
+      });
+      if (body?.wait && result.task?.status === 'running') {
+        const awaited = await manager.waitTask(id, Number(body?.timeoutMs || 180000));
+        return sendJson(res, 200, { ...result, task: awaited });
+      }
+      return sendJson(res, 200, result);
+    }
+    if (req.method === 'POST' && sub === 'fork') {
+      const body = await readBody(req);
+      return sendJson(res, 200, await manager.forkTask(id, body.cwd));
+    }
+    if (req.method === 'POST' && sub === 'config') {
+      const body = await readBody(req);
+      return sendJson(res, 200, await manager.setTaskConfig(id, body));
+    }
+  }
+
+  if (req.method === 'GET' && serveStatic(p, res)) return;
+  return sendJson(res, 404, { error: 'Not found' });
+}
+
+server.once('error', (err) => {
+  // Concurrent Codex sessions may race to bind. Only the listener owns task state.
+  if (err.code !== 'EADDRINUSE') console.error('[cdp-host]', err.message);
+  process.exit(1);
+});
+
 server.listen(BROKER_PORT, '127.0.0.1', () => {
+  try {
+    handoffKey = createHandoffKey(BROKER_PORT);
+  } catch (err) {
+    console.error('[cdp-host] Cannot initialize handoff:', err.message);
+    process.exit(1);
+  }
   console.log(`[cdp-host] Broker + UI server on http://127.0.0.1:${BROKER_PORT}`);
   console.log(`[cdp-host] Watching Codex CDP on http://127.0.0.1:${CDP_PORT}`);
   manager.warmupMetadata().catch(() => {});

@@ -5,6 +5,14 @@ codex-plugin-cc/
 .codex-bridge/
 **/.state/
 **/ui/dist/
+# The repository marketplace installs this plugin without an npm build step.
+!agy-for-codex/ui/dist/
+agy-for-codex/ui/dist/*
+!agy-for-codex/ui/dist/index.html
+!agy-for-codex/ui/dist/assets/
+agy-for-codex/ui/dist/assets/*
+!agy-for-codex/ui/dist/assets/app.js
+!agy-for-codex/ui/dist/assets/app.css
 
 # Node / Packages / OS
 **/node_modules/
