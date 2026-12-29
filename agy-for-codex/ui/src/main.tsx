@@ -5,15 +5,15 @@ import './index.css';
 
 declare global {
   interface Window {
-    __agyMountReactApp?: (container: HTMLElement) => () => void;
+    __agyMountReactApp?: (container: HTMLElement, taskId?: string | null) => () => void;
   }
 }
 
-window.__agyMountReactApp = (container: HTMLElement) => {
+window.__agyMountReactApp = (container, taskId) => {
   const root = ReactDOM.createRoot(container);
   root.render(
     <React.StrictMode>
-      <App />
+      <App initialTaskId={taskId} />
     </React.StrictMode>
   );
   return () => root.unmount();

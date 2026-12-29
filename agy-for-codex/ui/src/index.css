@@ -462,11 +462,12 @@ html[data-agy-user-bubble][data-agy-bubble-fg] .pt-ext-user-bubble-inner{color:v
   border-radius: 999px;
 }
 
-/* Syntax highlighting & code card (matching Antigravity dark palette) */
+/* Use Codex's theme-aware code colors. The standalone viewer has a dark theme. */
 .pt-subws-page .agy-code-card {
   border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  background: rgba(0, 0, 0, 0.24);
+  border: 1px solid var(--border);
+  background: var(--codeblock-background-color, var(--card));
+  color: var(--foreground);
   overflow: hidden;
   margin: 4px 0;
 }
@@ -475,8 +476,8 @@ html[data-agy-user-bubble][data-agy-bubble-fg] .pt-ext-user-bubble-inner{color:v
   align-items: center;
   justify-content: space-between;
   padding: 5px 10px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-  background: rgba(255, 255, 255, 0.025);
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--foreground) 3%, transparent);
 }
 .pt-subws-page .agy-code-lang {
   font-family: var(--font-mono, monospace);
@@ -514,12 +515,12 @@ html[data-agy-user-bubble][data-agy-bubble-fg] .pt-ext-user-bubble-inner{color:v
   font-size: inherit;
   white-space: pre;
 }
-.pt-subws-page .agy-tok-key { color: #e06c75; }
-.pt-subws-page .agy-tok-str { color: #a8db6e; }
-.pt-subws-page .agy-tok-num { color: #e5a564; }
-.pt-subws-page .agy-tok-kw { color: #c678dd; }
-.pt-subws-page .agy-tok-comment { color: #7f848e; font-style: italic; }
-.pt-subws-page .agy-tok-punct { color: #abb2bf; }
+.pt-subws-page .agy-tok-key { color: var(--color-codex-syntax-name, #63a8f8); }
+.pt-subws-page .agy-tok-str { color: color-mix(in srgb, var(--color-codex-syntax-string, #83d197) 85%, var(--foreground)); }
+.pt-subws-page .agy-tok-num { color: var(--color-codex-syntax-literal, #f1a275); }
+.pt-subws-page .agy-tok-kw { color: var(--color-codex-syntax-keyword, #f8a6c8); }
+.pt-subws-page .agy-tok-comment { color: var(--color-codex-syntax-comment, #b9b9b9); font-style: italic; }
+.pt-subws-page .agy-tok-punct { color: color-mix(in srgb, var(--foreground) 75%, var(--codeblock-background-color, var(--card))); }
 
 /* Inline schedule timer card */
 .pt-subws-page .agy-timer-card {

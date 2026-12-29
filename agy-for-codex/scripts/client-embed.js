@@ -510,10 +510,12 @@
     overlay.style.setProperty('--agy-glass-bg', isLight ? 'rgba(255, 255, 255, 0.88)' : 'rgba(38, 39, 43, 0.86)');
   }
 
-  function ensureReactMounted() {
+  function ensureReactMounted(taskId) {
     if (!unmountReact && typeof window.__agyMountReactApp === 'function') {
-      unmountReact = window.__agyMountReactApp(reactMount);
+      unmountReact = window.__agyMountReactApp(reactMount, taskId);
       window.__agyHostApi('/warmup', 'POST', {}).catch(() => {});
+    } else if (taskId) {
+      window.dispatchEvent(new CustomEvent('agy-select-task', { detail: taskId }));
     }
   }
 
@@ -621,8 +623,7 @@
       panel.appendChild(overlay);
     }
     patchTabTitle(panel);
-    ensureReactMounted();
-    if (taskId) window.dispatchEvent(new CustomEvent('agy-select-task', { detail: taskId }));
+    ensureReactMounted(taskId);
   }
 
   function closeOverlay() {

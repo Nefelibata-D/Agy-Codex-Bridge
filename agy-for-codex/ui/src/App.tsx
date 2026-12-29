@@ -1404,7 +1404,9 @@ interface ModelFamily {
   variants: Array<{ modelId: string; name: string; effort: string | null }>;
 }
 
-export default function App() {
+type WorkspacePage = { kind: 'list' } | { kind: 'detail'; taskId: string | null };
+
+export default function App({ initialTaskId }: { initialTaskId?: string | null }) {
   const [locale, setLocale] = useLocale();
   const dict = STRINGS[locale];
   const effortOptions = useMemo(
@@ -1428,11 +1430,17 @@ export default function App() {
     tasks: []
   });
 
-  const [view, setView] = useState<'detail' | 'list' | 'logs' | 'history'>('detail');
+  const [page, setPage] = useState<WorkspacePage>(
+    initialTaskId ? { kind: 'detail', taskId: initialTaskId } : { kind: 'list' }
+  );
+  const [panel, setPanel] = useState<'logs' | 'history' | null>(null);
+  const view = panel ?? page.kind;
+  function openTask(taskId: string | null) {
+    setPanel(null);
+    setPage({ kind: 'detail', taskId });
+  }
   const [scope, setScope] = useState<'current' | 'all'>('current');
   const activeConv: NonNullable<Snapshot['activeConversation']> = snap.activeConversation ?? { id: null, title: '' };
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
-  const [draftMode, setDraftMode] = useState(false);
   const [prompt, setPrompt] = useState('');
   const [chosenCwd, setChosenCwd] = useState('');
   const [model, setModel] = useState('');
@@ -1464,9 +1472,7 @@ export default function App() {
     const onSelect = (ev: Event) => {
       const tid = (ev as CustomEvent).detail;
       if (typeof tid === 'string') {
-        setSelectedTaskId(tid);
-        setDraftMode(false);
-        setView('detail');
+        openTask(tid);
         setScrollBottomNonce((n) => n + 1);
       }
     };
@@ -1491,14 +1497,15 @@ export default function App() {
 
   useEffect(() => {
     // The host publishes the conversation and its validated directories together.
-    let previous: Snapshot['activeConversation'];
+    let previous: Snapshot | undefined;
     const applySnap = (next: Snapshot) => {
       const current = next.activeConversation;
-      if (previous?.id !== current?.id || previous?.cwd !== current?.cwd) {
+      if (previous && (previous.activeConversation?.id !== current?.id || previous.activeConversation?.cwd !== current?.cwd)) {
         setChosenCwd('');
-        setSelectedTaskId(null);
+        setPanel(null);
+        setPage({ kind: 'list' });
       }
-      previous = current;
+      previous = next;
       setSnap(next);
       setModel((prev) => prev || next.currentModelId || next.availableModels[0]?.modelId || '');
     };
@@ -1552,20 +1559,18 @@ export default function App() {
     return snap.tasks.filter(isInCurrentProject);
   }, [snap.tasks, scope, activeProjectKey, activeProjectNameKey, activeConv.id, activeConv.title]);
 
-  const currentTask: TaskRecord | null = useMemo(() => {
-    if (draftMode) return null;
-    if (selectedTaskId) {
-      const hit = visibleTasks.find((t) => t.id === selectedTaskId) || snap.tasks.find((t) => t.id === selectedTaskId);
-      if (hit) return hit;
-    }
-    return visibleTasks[0] || null;
-  }, [draftMode, selectedTaskId, visibleTasks, snap.tasks]);
+  // Only an explicitly opened task can supply context or receive a follow-up.
+  const selectedTask = page.kind === 'detail' && page.taskId
+    ? snap.tasks.find((t) => t.id === page.taskId) ?? null
+    : null;
+  const currentTask = view === 'detail' ? selectedTask : null;
+  const taskUnavailable = !panel && page.kind === 'detail' && page.taskId !== null && !selectedTask;
 
   useEffect(() => setActionError(''), [currentTask?.id]);
 
   // Unconditionally jump to bottom when opening or switching a chat
   useEffect(() => {
-    if (view !== 'detail' || draftMode || !currentTask?.id) return;
+    if (view !== 'detail' || !currentTask?.id) return;
     const snapToBottom = () => {
       const el = scrollRef.current;
       if (el) el.scrollTop = el.scrollHeight;
@@ -1580,16 +1585,16 @@ export default function App() {
       window.cancelAnimationFrame(raf1);
       window.clearTimeout(t);
     };
-  }, [view, currentTask?.id, draftMode, scrollBottomNonce]);
+  }, [view, currentTask?.id, scrollBottomNonce]);
 
   // Sticky auto-scroll during live streaming only when user is already near bottom
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el || view !== 'detail' || draftMode) return;
+    if (!el || view !== 'detail' || !currentTask) return;
     if (el.scrollHeight - el.scrollTop - el.clientHeight < 120) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [currentTask?.updatedAt, currentTask?.timeline?.length, view, draftMode]);
+  }, [currentTask?.updatedAt, currentTask?.timeline?.length, view]);
 
   const modelFamilies = useMemo<ModelFamily[]>(() => {
     const geminiOnly = snap.availableModels.filter(
@@ -1626,7 +1631,7 @@ export default function App() {
   const contextSize = currentTask?.contextSize || 1048576;
   const contextUsed = currentTask?.contextUsed || 0;
   const contextPctExact = currentTask ? Math.min(100, (contextUsed / contextSize) * 100) : 0;
-  const contextPctText = contextPctExact > 0 && contextPctExact < 10 ? contextPctExact.toFixed(1) : contextPctExact.toFixed(1);
+  const contextPctText = contextPctExact.toFixed(1);
   const freeSpace = Math.max(0, contextSize - contextUsed);
   const freePctExact = Math.max(0, 100 - contextPctExact);
   const cachedRead = currentTask?.usage.cachedReadTokens || 0;
@@ -1662,7 +1667,7 @@ export default function App() {
 
   async function handleSend() {
     const text = prompt.trim();
-    if (!text || sending) return;
+    if (!text || sending || taskUnavailable) return;
     if (needsProject) {
       setActionError(dict.selectProject);
       return;
@@ -1687,9 +1692,7 @@ export default function App() {
         source: 'ui'
       });
       setPrompt('');
-      setDraftMode(false);
-      setSelectedTaskId(task.id);
-      setView('detail');
+      openTask(task.id);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1713,7 +1716,7 @@ export default function App() {
   }
 
   async function openHistory() {
-    setView('history');
+    setPanel('history');
     const qs = activeCwd ? `?cwd=${encodeURIComponent(activeCwd)}` : '';
     const data = await api(`/sessions${qs}`).catch(() => ({ sessions: [] }));
     setRemoteSessions(data.sessions || []);
@@ -1774,7 +1777,7 @@ export default function App() {
             <button
               type="button"
               className="pt-subws-icon-btn"
-              onClick={() => setView(view === 'detail' ? 'list' : currentTask ? 'detail' : 'list')}
+              onClick={() => panel ? setPanel(null) : setPage({ kind: 'list' })}
               title={view === 'detail' ? dict.backToList : dict.back}
             >
               {Ico.back}
@@ -1815,7 +1818,6 @@ export default function App() {
               className="pt-subws-icon-btn"
               onClick={async () => {
                 await api('/tasks', 'DELETE').catch(() => {});
-                setSelectedTaskId(null);
               }}
               title={dict.clearAllTitle}
             >
@@ -1838,8 +1840,7 @@ export default function App() {
             className="pt-subws-icon-btn"
             onClick={() => {
               setChosenCwd('');
-              setDraftMode(true);
-              setView('detail');
+              openTask(null);
             }}
             title={dict.newChat}
           >
@@ -1849,7 +1850,7 @@ export default function App() {
             type="button"
             className="pt-subws-icon-btn"
             data-active={view === 'history' ? 'true' : 'false'}
-            onClick={() => (view === 'history' ? setView('detail') : openHistory())}
+            onClick={() => (view === 'history' ? setPanel(null) : openHistory())}
             title={dict.history}
           >
             {Ico.history}
@@ -1858,7 +1859,7 @@ export default function App() {
             type="button"
             className="pt-subws-icon-btn"
             data-active={view === 'logs' ? 'true' : 'false'}
-            onClick={() => setView((v) => (v === 'logs' ? 'detail' : 'logs'))}
+            onClick={() => setPanel(view === 'logs' ? null : 'logs')}
             title={dict.acpLogs}
           >
             {Ico.terminal}
@@ -1928,11 +1929,7 @@ export default function App() {
                           <button
                             type="button"
                             className="agy-sub-row-main"
-                            onClick={() => {
-                              setDraftMode(false);
-                              setSelectedTaskId(t.id);
-                              setView('detail');
-                            }}
+                            onClick={() => openTask(t.id)}
                           >
                             <div className="agy-sub-row-avatar">
                               <SubagentAvatar taskId={t.id} size={26} status={avatarStatus} />
@@ -1995,7 +1992,6 @@ export default function App() {
                                 onClick={async (e) => {
                                   e.stopPropagation();
                                   await api(`/tasks/${encodeURIComponent(t.id)}`, 'DELETE').catch(() => {});
-                                  if (selectedTaskId === t.id) setSelectedTaskId(null);
                                 }}
                                 title={dict.deleteSession}
                               >
@@ -2032,8 +2028,10 @@ export default function App() {
               )}
 
               {view === 'history' && (() => {
-                const bridgeSessions = remoteSessions.filter((s) => s.origin === 'codex-bridge');
-                const otherSessions = remoteSessions.filter((s) => s.origin !== 'codex-bridge');
+                const listedIds = new Set(snap.tasks.map((task) => task.sessionId));
+                const history = remoteSessions.filter((s) => !listedIds.has(s.sessionId));
+                const bridgeSessions = history.filter((s) => s.origin === 'codex-bridge');
+                const otherSessions = history.filter((s) => s.origin !== 'codex-bridge');
 
                 const renderSessionRow = (s: (typeof remoteSessions)[number]) => (
                   <div key={s.sessionId} className="pt-subws-list-card" style={{ padding: '10px 10px 10px 14px' }}>
@@ -2042,11 +2040,7 @@ export default function App() {
                       style={{ minWidth: 0, flex: 1, textAlign: 'left' }}
                       onClick={async () => {
                         const task = await api('/sessions/load', 'POST', s).catch(() => null);
-                        if (task?.id) {
-                          setDraftMode(false);
-                          setSelectedTaskId(task.id);
-                          setView('detail');
-                        }
+                        if (task?.id) openTask(task.id);
                       }}
                     >
                       <div style={{ fontSize: 14, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -2064,16 +2058,17 @@ export default function App() {
                         await api(`/sessions/${encodeURIComponent(s.sessionId)}`, 'DELETE').catch(() => {});
                         setRemoteSessions((prev) => prev.filter((item) => item.sessionId !== s.sessionId));
                       }}
-                      title="删除此历史会话"
+                      title={dict.deleteSession}
                     >
                       {Ico.trash}
                     </button>
                   </div>
                 );
 
-                return remoteSessions.length === 0 ? (
+                return history.length === 0 ? (
                   <div className="pt-subws-empty">
                     <div style={{ fontSize: 12.5 }}>{dict.emptyHistoryTitle}</div>
+                    <div style={{ fontSize: 12.5 }}>{dict.emptyHistoryDesc}</div>
                   </div>
                 ) : (
                   <>
@@ -2111,16 +2106,16 @@ export default function App() {
               })()}
 
               {view === 'logs' && (
-                (currentTask?.logs || []).length === 0 ? (
+                (selectedTask?.logs || []).length === 0 ? (
                   <div className="pt-subws-empty">
                     <div style={{ fontWeight: 500, color: 'var(--foreground)' }}>{dict.emptyLogsTitle}</div>
                     <div style={{ maxWidth: 320, fontSize: 13 }}>
-                      {currentTask ? dict.emptyLogsActive : dict.emptyLogsIdle}
+                      {selectedTask ? dict.emptyLogsActive : dict.emptyLogsIdle}
                     </div>
                   </div>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontFamily: 'var(--font-mono)', fontSize: 12 }}>
-                    {(currentTask?.logs || []).map((entry, idx) => (
+                    {(selectedTask?.logs || []).map((entry, idx) => (
                       <div key={idx} style={{ paddingBottom: 4, borderBottom: '1px solid var(--border)', color: 'var(--muted-foreground)', wordBreak: 'break-all' }}>
                         [{new Date(entry.ts).toLocaleTimeString('zh-CN', { hour12: false })}] [{entry.dir}] {entry.text}
                       </div>
@@ -2132,24 +2127,8 @@ export default function App() {
               {view === 'detail' && !currentTask && (
                 <div className="pt-subws-empty">
                   <div style={{ fontWeight: 500, color: 'var(--foreground)' }}>
-                    {scope === 'current' ? dict.emptyCurrentTitle : dict.emptyAllTitle}
+                    {taskUnavailable ? dict.taskUnavailable : dict.newChat}
                   </div>
-                  <div style={{ maxWidth: 320, fontSize: 12.5 }}>
-                    {dict.emptyDesc}
-                  </div>
-                  {scope === 'current' && snap.tasks.length > 0 && (
-                    <button
-                      type="button"
-                      className="pt-subws-perm-btn"
-                      style={{ height: 26, padding: '0 10px', marginTop: 4 }}
-                      onClick={() => {
-                        setScope('all');
-                        setView('list');
-                      }}
-                    >
-                      {dict.viewAll(snap.tasks.length)}
-                    </button>
-                  )}
                 </div>
               )}
 
@@ -2297,11 +2276,7 @@ export default function App() {
                               className="pt-subws-icon-btn"
                               onClick={async () => {
                                 const forked = await api(`/tasks/${encodeURIComponent(currentTask.id)}/fork`, 'POST', {}).catch(() => null);
-                                if (forked?.id) {
-                                  setDraftMode(false);
-                                  setSelectedTaskId(forked.id);
-                                  setView('detail');
-                                }
+                                if (forked?.id) openTask(forked.id);
                               }}
                               title="分叉会话"
                             >
@@ -2312,8 +2287,7 @@ export default function App() {
                               className="pt-subws-icon-btn"
                               onClick={async () => {
                                 await api(`/tasks/${encodeURIComponent(currentTask.id)}`, 'DELETE').catch(() => {});
-                                setSelectedTaskId(null);
-                                setView('list');
+                                setPage({ kind: 'list' });
                               }}
                               title="删除会话"
                             >
@@ -2381,6 +2355,7 @@ export default function App() {
               <textarea
                 className="pt-subws-input"
                 rows={1}
+                disabled={taskUnavailable}
                 value={prompt}
                 onChange={(e) => {
                   setPrompt(e.target.value);
@@ -2394,9 +2369,9 @@ export default function App() {
                   }
                 }}
                 placeholder={
-                  currentTask?.status === 'running'
-                    ? dict.placeholderRunning
-                    : dict.placeholderIdle
+                  taskUnavailable ? dict.taskUnavailable
+                    : !currentTask ? dict.placeholderNew
+                    : currentTask.status === 'running' ? dict.placeholderRunning : dict.placeholderIdle
                 }
               />
 
@@ -2602,7 +2577,7 @@ export default function App() {
                     <button
                       type="button"
                       className="pt-subws-send-btn"
-                      disabled={!prompt.trim() || sending || needsProject}
+                      disabled={!prompt.trim() || sending || needsProject || taskUnavailable}
                       onClick={handleSend}
                       title={needsProject ? dict.selectProject : dict.send}
                     >
