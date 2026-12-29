@@ -160,12 +160,14 @@
     }
     @keyframes agy-spin { to { transform: rotate(360deg); } }
     #${BAR_ID} {
+      /* The transcript scrolls behind the composer, including the gap below the button. */
+      --agy-bar-surface: rgb(from var(--color-surface) r g b / 1);
       display: none;
       position: relative;
       align-items: center;
       width: 100%;
-      margin: 0 0 8px 0;
-      padding: 0 2px;
+      padding: 0 2px 8px;
+      background: var(--agy-bar-surface);
       box-sizing: border-box;
       z-index: 40;
     }
@@ -186,14 +188,14 @@
       transition: background-color 140ms ease, border-color 140ms ease;
     }
     #${BAR_ID} .agy-pill-btn:hover {
-      background: var(--color-background-secondary-ghost-hover, var(--wb-interactive-secondary-hover, rgba(255,255,255,0.08)));
+      background: color-mix(in srgb, var(--color-text) 8%, var(--agy-bar-surface));
     }
     #${BAR_ID} .agy-pill-btn.has-perm {
       border-color: rgba(245, 183, 49, 0.45);
-      background: rgba(245, 183, 49, 0.12);
+      background: color-mix(in srgb, #f5b731 12%, var(--agy-bar-surface));
     }
     #${BAR_ID} .agy-pill-btn.has-perm:hover {
-      background: rgba(245, 183, 49, 0.18);
+      background: color-mix(in srgb, #f5b731 18%, var(--agy-bar-surface));
     }
     #${BAR_ID} .agy-pill-badge {
       display: inline-flex;
