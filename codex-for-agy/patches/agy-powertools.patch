@@ -864,11 +864,12 @@ index bbed5da..68f7e5e 100644
    try {
      const hooksPath = join(pluginRoot, 'hooks.json');
 diff --git a/lib/native-host.mjs b/lib/native-host.mjs
-index 5216495..af64218 100644
+index 5216495..ad3da58 100644
 --- a/lib/native-host.mjs
 +++ b/lib/native-host.mjs
-@@ -1,7 +1,7 @@
+@@ -1,7 +1,8 @@
  import { enrichWorkspaceGit, listWorkspaceBranches, switchWorkspaceBranch } from './git-context.mjs';
++import { spawn } from 'node:child_process';
  import { createHash, randomUUID } from 'node:crypto';
  import { get as httpGet } from 'node:http';
 -import { appendFileSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
@@ -876,7 +877,7 @@ index 5216495..af64218 100644
  import * as fsp from 'node:fs/promises';
  import { homedir } from 'node:os';
  import { dirname, join, resolve } from 'node:path';
-@@ -1167,7 +1167,54 @@ export function startNativeIntegration({ parseSessionData = defaultParseSessionD
+@@ -1167,7 +1168,54 @@ export function startNativeIntegration({ parseSessionData = defaultParseSessionD
      const { enabled, overviewQuota, overviewCodexQuota } = settings.get();
      return enabled !== false && overviewQuota === true && overviewCodexQuota === true;
    };
@@ -932,7 +933,7 @@ index 5216495..af64218 100644
    const aiProvider = {
      validateAiEndpoint: aiProviderOverride?.validateAiEndpoint || validateAiEndpoint,
      listModels: aiProviderOverride?.listModels || listAiModels,
-@@ -3471,6 +3518,13 @@ export function startNativeIntegration({ parseSessionData = defaultParseSessionD
+@@ -3471,6 +3519,13 @@ export function startNativeIntegration({ parseSessionData = defaultParseSessionD
            const sessionId = typeof request.sessionId === 'string' ? request.sessionId.trim() : '';
            reply = externalAgent.abortWorker({ sessionId });
          }
@@ -946,7 +947,7 @@ index 5216495..af64218 100644
          else if (request.method === 'external.workers.clear') {
            const conversationId = typeof request.conversationId === 'string' ? request.conversationId.trim() : '';
            const unattributedOnly = Boolean(request.unattributedOnly);
-@@ -3482,10 +3536,57 @@ export function startNativeIntegration({ parseSessionData = defaultParseSessionD
+@@ -3482,10 +3537,59 @@ export function startNativeIntegration({ parseSessionData = defaultParseSessionD
          }
          else if (request.method === 'external.workers.delete') {
            const sessionId = typeof request.sessionId === 'string' ? request.sessionId.trim() : '';
@@ -976,27 +977,29 @@ index 5216495..af64218 100644
 +          if (!scriptPath) {
 +            reply = { ok: false, error: 'self-update.mjs not found' };
 +          } else {
++            // Reinstalling Powertools would stop this host before it could reply.
 +            const args = isApply
 +              ? [scriptPath, '--self-only', '--json', '--home', resolvedHome]
 +              : [scriptPath, '--check', '--json', '--home', resolvedHome];
 +            reply = await new Promise(resolveUpd => {
 +              const child = spawn(process.execPath, args, {
 +                cwd: dirname(scriptPath),
++                env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
 +                windowsHide: true,
 +                stdio: ['ignore', 'pipe', 'pipe']
 +              });
 +              let out = '';
 +              let errOut = '';
-+              child.stdout?.on('data', chunk => { out += chunk.toString('utf8'); });
-+              child.stderr?.on('data', chunk => { errOut += chunk.toString('utf8'); });
++              child.stdout.setEncoding('utf8').on('data', chunk => { out += chunk; });
++              child.stderr.setEncoding('utf8').on('data', chunk => { errOut += chunk; });
 +              child.once('error', err => resolveUpd({ ok: false, error: err?.message || String(err) }));
 +              child.once('close', code => {
-+                const line = out.trim().split(/\r?\n/).filter(Boolean).pop() || '';
-+                try {
-+                  const parsed = JSON.parse(line);
-+                  resolveUpd(parsed && typeof parsed === 'object' ? parsed : { ok: code === 0 });
-+                } catch {
-+                  resolveUpd(code === 0 ? { ok: true } : { ok: false, error: (errOut || out || `exit ${code}`).trim().slice(0, 300) });
++                let result;
++                try { result = JSON.parse(out); } catch {}
++                if (code === 0 && result?.ok === true && result.currentVersion) {
++                  resolveUpd(result);
++                } else {
++                  resolveUpd({ ok: false, error: result?.error || errOut.trim().slice(0, 300) || `Invalid update response (exit ${code})` });
 +                }
 +              });
 +            });
@@ -1005,7 +1008,7 @@ index 5216495..af64218 100644
          else if (request.method === 'beta.aiListModels') {
            const resolved = resolveProviderEndpoint(request);
            if (!resolved.ok) {
-@@ -4361,6 +4462,9 @@ export function startNativeIntegration({ parseSessionData = defaultParseSessionD
+@@ -4361,6 +4465,9 @@ export function startNativeIntegration({ parseSessionData = defaultParseSessionD
      try { thinkingTranslator.flushCache?.(); } catch {}
      try { quota.flush?.(); } catch {}
      for (const tracker of sshQuotaTrackers.values()) { try { tracker.flush?.(); } catch {} }
@@ -1016,7 +1019,7 @@ index 5216495..af64218 100644
        if (!sends.length) return Promise.resolve();
        let cleanupTimer;
 diff --git a/lib/native-panels.js b/lib/native-panels.js
-index 152b485..ecc9137 100644
+index 152b485..97a82ff 100644
 --- a/lib/native-panels.js
 +++ b/lib/native-panels.js
 @@ -268,6 +268,8 @@
@@ -1776,7 +1779,7 @@ index 152b485..ecc9137 100644
 +          if(res?.ok){
 +            setBridgeUpd({
 +              busy:false,applying:false,checked:true,
-+              hasUpdate:Boolean(res.hasUpdate),
++              hasUpdate:Boolean(res.hasUpdate),patchPending:Boolean(res.patchPending),
 +              currentVersion:String(res.currentVersion||''),
 +              latestVersion:String(res.latestVersion||''),
 +              updated:false,error:''
@@ -1794,7 +1797,7 @@ index 152b485..ecc9137 100644
 +        try{
 +          const res=await env.applyCodexBridgeUpdate();
 +          if(res?.ok){
-+            setBridgeUpd(prev=>({...prev,applying:false,hasUpdate:false,updated:true,currentVersion:String(res.currentVersion||prev.latestVersion||prev.currentVersion),error:''}));
++            setBridgeUpd(prev=>({...prev,applying:false,checked:true,hasUpdate:false,updated:Boolean(res.updated),patchPending:Boolean(res.patchPending),currentVersion:res.currentVersion,error:''}));
 +          }else{
 +            setBridgeUpd(prev=>({...prev,applying:false,error:String(res?.error||text('更新失败','Update failed'))}));
 +          }
@@ -1805,7 +1808,7 @@ index 152b485..ecc9137 100644
        const toggleAdapterTrust=(mod,checked)=>{
          const next=checked
            ?[...new Set([...trustedAdapters,mod.id])]
-@@ -10072,6 +10408,23 @@
+@@ -10072,6 +10408,25 @@
              h('a',{href:mod.repoUrl,target:'_blank',rel:'noopener noreferrer','data-testid':`agy-mod-open-${mod.id}`,className:'pt-mod-link'},
                icon('open_in_new',13,{'aria-hidden':true}),
                h('span',null,text('打开仓库','Open repo'))))),
@@ -1823,8 +1826,10 @@ index 152b485..ecc9137 100644
 +              h(Uy,{variant:'ghost',size:'sm',type:'button',disabled:bridgeUpd.busy||bridgeUpd.applying,onClick:()=>{void handleCheckBridgeUpdate();}},
 +                icon('refresh',13,bridgeUpd.busy?{className:'animate-spin','aria-hidden':true}:{'aria-hidden':true}),
 +                h('span',null,bridgeUpd.busy?text('检查中…','Checking…'):text('检查更新','Check'))),
-+              bridgeUpd.hasUpdate&&h(Uy,{variant:'secondary',size:'sm',type:'button',disabled:bridgeUpd.applying,onClick:()=>{void handleApplyBridgeUpdate();}},
++              bridgeUpd.hasUpdate&&h(Uy,{variant:'secondary',size:'sm',type:'button',disabled:bridgeUpd.busy||bridgeUpd.applying,onClick:()=>{void handleApplyBridgeUpdate();}},
 +                h('span',null,bridgeUpd.applying?text('更新中…','Updating…'):text('立即更新','Update'))))),
++          bridgeUpd.patchPending&&!bridgeUpd.hasUpdate&&h('div',{className:'pt-muted',role:'status',style:{fontSize:12}},
++            text('Powertools 补丁待安装。请在终端运行 codex-for-agy update，源码安装请在仓库根目录运行 node codex-for-agy/bin/codex-for-agy.mjs update。','Powertools patch pending. Run codex-for-agy update in a terminal. For source installs, run node codex-for-agy/bin/codex-for-agy.mjs update from the repository root.')),
 +          bridgeUpd.error&&h('div',{className:'pt-muted',role:'alert',style:{color:'var(--pt-error-text)',fontSize:12}},bridgeUpd.error)),
          copyErrorId===mod.id&&h('div',{className:'pt-muted',role:'alert',style:{color:'var(--pt-error-text)'}},text('复制安装提示词失败','Failed to copy install prompt')),
          h('div',{className:'pt-mod-pop-note'},text('第三方插件，安装前请先审阅仓库源码。','Third-party plugin. Review source before installing.')));
@@ -2176,6 +2181,56 @@ index dacfcfd..a641971 100644
 +  await exercise(dialog => button(dialog, '-local').props.onClick());
 +  assert.deepEqual(calls, [[session.sessionId, true], [session.sessionId, false]]);
 +});
+diff --git a/tests/companion-mods.test.mjs b/tests/companion-mods.test.mjs
+index a3d1d8d..fd136dc 100644
+--- a/tests/companion-mods.test.mjs
++++ b/tests/companion-mods.test.mjs
+@@ -524,7 +524,7 @@ test('buildCompanionModInstallPrompt validates GitHub repo URL and preserves exi
+   assert.equal(FORBIDDEN_DOT_RE.test(en), false);
+ });
+ 
+-test('startNativeIntegration exposes lazy read-only mods.list RPC with zero startup I/O', async () => {
++test('startNativeIntegration exposes companion RPCs with zero startup I/O', async t => {
+   const tmp = makeTempDir('agy-host-mods-rpc-');
+   const fetchBefore = globalThis.fetch;
+   let stop;
+@@ -611,6 +611,36 @@ test('startNativeIntegration exposes lazy read-only mods.list RPC with zero star
+     assert.ok(res.mods.some(m => m.id === 'agy-supplier-models' && m.source === 'curated' && m.installed === false));
+     assert.ok(res.mods.some(m => m.id === 'agy-colab-panel' && m.source === 'curated' && m.installed === false));
+     assert.ok(res.mods.some(m => m.id === 'agy-powertools-mods-demo' && m.source === 'local' && m.installed === true && m.installedVersion === '0.2.0'));
++
++    await t.test('Codex Bridge checks and applies via the registered updater and rejects invalid responses', async () => {
++      const scripts = join(tmp.dir, 'bridge scripts');
++      mkdirSync(scripts);
++      writeFileSync(join(dataDir, 'local-fork.json'), JSON.stringify({
++        enabled: true, updaterScript: join(scripts, 'update-powertools.mjs')
++      }));
++      const updater = join(scripts, 'self-update.mjs');
++      writeFileSync(updater, `
++        const [action, json, homeFlag, home] = process.argv.slice(2);
++        console.log(JSON.stringify({ok:true, currentVersion:'1.1.1', action, json, homeFlag, home}));
++      `);
++      async function request(method) {
++        const id = seq++;
++        await onEventHandler({
++          method: 'Runtime.bindingCalled',
++          params: { name: '__agyPowertoolsHost', executionContextId: 88, payload: JSON.stringify({ id, method }) }
++        });
++        return replies.get(id);
++      }
++      for (const [method, action] of [['codexBridge.updateCheck', '--check'], ['codexBridge.updateApply', '--self-only']]) {
++        assert.deepEqual(await request(method), {
++          ok: true, currentVersion: '1.1.1', action, json: '--json', homeFlag: '--home', home: homeDir
++        });
++      }
++      writeFileSync(updater, 'console.log("invalid")');
++      assert.equal((await request('codexBridge.updateCheck')).ok, false);
++      writeFileSync(updater, 'console.log(JSON.stringify({ok:false,error:"检查失败"})); process.exitCode=1');
++      assert.deepEqual(await request('codexBridge.updateCheck'), { ok: false, error: '检查失败' });
++    });
+   } finally {
+     if (stop) await stop();
+     globalThis.fetch = fetchBefore;
 diff --git a/tests/external-parent-message.test.mjs b/tests/external-parent-message.test.mjs
 new file mode 100644
 index 0000000..52e2816

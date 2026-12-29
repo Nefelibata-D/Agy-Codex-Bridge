@@ -10,7 +10,7 @@
 
 **2. 在 PowerShell、Bash 或 Zsh 中执行**
 
-`codex-for-agy` v1.1.2 的补丁已在 Agy Powertools `v2.20.27` 上验证。直接执行完整安装即可。若上游版本与补丁不兼容，脚本会中止安装，清理新建的副本或回滚已有副本。
+`codex-for-agy` v1.1.3 的补丁已在 Agy Powertools `v2.20.27` 上验证。直接执行完整安装即可。若上游版本与补丁不兼容，脚本会中止安装，清理新建的副本或回滚已有副本。
 
 ```sh
 npm install -g https://github.com/Nefelibata-D/Agy-Codex-Bridge/releases/latest/download/codex-for-agy-latest.tgz
@@ -43,7 +43,9 @@ codex-for-agy doctor
 
 ## 更新和卸载
 
-- `codex-for-agy update --check` 仅检查桥接包版本。`codex-for-agy update` 默认只更新伴生插件；仅当 `patches/agy-powertools.patch` 发生变更时才重放 Powertools 补丁（冲突时自动回滚并保留现有 Powertools）。如需单独更新 Powertools，请运行 `codex-for-agy update --powertools-only`。
+- **面板更新** · 在 Antigravity 的 Codex Bridge 卡片中点击 **Check** 检查已安装版本。发现新版后点击 **Update** 更新伴生插件。如果提示 Powertools 补丁待安装，再用下面的终端命令完成更新，最后重启 Antigravity。
+- **终端更新** · `codex-for-agy update --check` 只检查版本。`codex-for-agy update` 更新伴生插件，并在补丁有变化时重放补丁。即使伴生插件已是最新版，也会处理待安装的补丁。源码安装请在仓库根目录运行 `node codex-for-agy/bin/codex-for-agy.mjs update`。
+- **旧版按钮报错** · 若点击 Check 出现 `spawn is not defined`，旧版 Powertools 无法启动更新程序。请先从终端完成更新并重启 Antigravity。单独更新 Powertools 可用 `codex-for-agy update --powertools-only`。
 - `codex-for-agy uninstall --dry-run` 预览卸载。默认卸载会移除伴生插件、补丁重放钩子和相关信任设置，保留 Powertools。若同时卸载由该包管理的 Powertools，在下面第一条命令末尾加上 `--with-powertools`。
 
 ```sh

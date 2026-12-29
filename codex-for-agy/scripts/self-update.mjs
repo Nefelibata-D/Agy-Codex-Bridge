@@ -85,11 +85,22 @@ function resolveGlobalPackageRoot() {
 }
 
 function getPackageMeta() {
-  try {
-    return JSON.parse(fs.readFileSync(path.join(BRIDGE_ROOT, 'package.json'), 'utf8'));
-  } catch {
-    return { name: 'codex-for-agy', version: '1.0.0' };
-  }
+  const manifest = fs.existsSync(path.join(BRIDGE_ROOT, 'package.json')) ? 'package.json' : 'plugin.json';
+  return JSON.parse(fs.readFileSync(path.join(BRIDGE_ROOT, manifest), 'utf8'));
+}
+
+function installedVersion(home) {
+  const file = path.join(home, '.gemini', 'config', 'plugins', 'agy-powertools-mods-codex-appserver', 'plugin.json');
+  if (!fs.existsSync(file)) return null;
+  const { version } = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (typeof version !== 'string' || !version.trim()) throw new Error(`Missing plugin version in ${file}`);
+  return version.trim();
+}
+
+function patchPending(home, root) {
+  const installed = readInstalledPatchSha256(home);
+  const available = computePatchSha256(root);
+  return Boolean(installed && available && installed !== available && isPowertoolsInstalled(home));
 }
 
 function getRepoSlug() {
@@ -121,9 +132,9 @@ function runNpm(args, opts = {}) {
   return execFileSync('npm', args, { stdio: 'pipe', ...opts });
 }
 
-async function checkLatestRelease() {
+async function checkLatestRelease(home) {
   const meta = getPackageMeta();
-  const currentVersion = meta.version || '1.0.0';
+  const currentVersion = installedVersion(home) ?? meta.version;
   const repo = getRepoSlug();
   const repoUrl = `https://github.com/${repo}`;
 
@@ -148,6 +159,7 @@ async function checkLatestRelease() {
     currentVersion,
     latestVersion: latestVersion || currentVersion,
     hasUpdate,
+    patchPending: patchPending(home, BRIDGE_ROOT),
     repoUrl,
     releaseUrl: rel.html_url || `${repoUrl}/releases/latest`,
     downloadUrl,
@@ -161,14 +173,18 @@ async function applySelfUpdate(info, opts) {
   const beforePatchSha = readInstalledPatchSha256(opts.home) || computePatchSha256(BRIDGE_ROOT);
   let updatedRoot = BRIDGE_ROOT;
   let mode = 'npm';
-  let currentVersion = info.latestVersion;
 
   if (isGitCheckout) {
     mode = 'git';
     const gitRoot = fs.existsSync(path.join(BRIDGE_ROOT, '.git'))
       ? BRIDGE_ROOT
       : path.resolve(BRIDGE_ROOT, '..');
-    execFileSync('git', ['-C', gitRoot, 'pull', '--rebase'], { stdio: 'pipe', windowsHide: true });
+    if (getPackageMeta().version !== info.latestVersion) {
+      execFileSync('git', ['-C', gitRoot, 'pull', '--ff-only'], { stdio: 'pipe', windowsHide: true });
+    }
+    if (getPackageMeta().version !== info.latestVersion) {
+      throw new Error(`Source version does not match release v${info.latestVersion}`);
+    }
     const installRes = spawnSync(
       process.execPath,
       [path.join(BRIDGE_ROOT, 'scripts', 'install.mjs'), '--plugin-only', '--home', opts.home],
@@ -177,7 +193,6 @@ async function applySelfUpdate(info, opts) {
     if (installRes.status !== 0) {
       throw new Error(`codex-for-agy install --plugin-only failed (exit ${installRes.status})`);
     }
-    currentVersion = getPackageMeta().version || info.latestVersion;
   } else {
     const res = await fetch(info.downloadUrl, { signal: AbortSignal.timeout(60000) });
     if (!res.ok) throw new Error(`Download failed: HTTP ${res.status}`);
@@ -207,6 +222,10 @@ async function applySelfUpdate(info, opts) {
     updatedRoot = resolveGlobalPackageRoot();
   }
 
+  const currentVersion = installedVersion(opts.home);
+  if (currentVersion !== info.latestVersion) {
+    throw new Error(`Expected v${info.latestVersion}, installed ${currentVersion || 'no plugin'}`);
+  }
   const afterPatchSha = computePatchSha256(updatedRoot);
   const patchChanged = Boolean(afterPatchSha && beforePatchSha && afterPatchSha !== beforePatchSha);
   let powertoolsUpdated = false;
@@ -225,7 +244,7 @@ async function applySelfUpdate(info, opts) {
         console.warn(`\n[警告] 伴生插件已更新至 v${currentVersion}，但 Powertools 补丁重放已中止（现有 Powertools 未受影响）：\n${powertoolsError}`);
       }
     }
-  } else if (!opts.json) {
+  } else if (!opts.json && !opts.selfOnly) {
     console.log('\nPowertools 补丁未变化，已跳过 Powertools 更新。');
   }
 
@@ -236,6 +255,7 @@ async function applySelfUpdate(info, opts) {
     currentVersion,
     latestVersion: info.latestVersion,
     patchChanged,
+    patchPending: !powertoolsUpdated && patchChanged && isPowertoolsInstalled(opts.home),
     powertoolsUpdated,
     ...(powertoolsError ? { powertoolsError } : {}),
     restartRequired: true
@@ -261,7 +281,7 @@ async function main() {
     return;
   }
 
-  const info = await checkLatestRelease();
+  const info = await checkLatestRelease(opts.home);
   if (opts.check) {
     if (opts.json) {
       process.stdout.write(`${JSON.stringify(info)}\n`);
@@ -269,6 +289,8 @@ async function main() {
       console.log(`发现新版本: v${info.currentVersion} -> v${info.latestVersion}`);
       console.log(`发布页: ${info.releaseUrl}`);
       if (info.notes) console.log(`\n${info.notes}`);
+    } else if (info.patchPending) {
+      console.log(`codex-for-agy 已是最新版本 (v${info.currentVersion})，Powertools 补丁待安装。请运行更新命令并去掉 --check。`);
     } else {
       console.log(`codex-for-agy 已是最新版本 (v${info.currentVersion})。`);
     }
@@ -288,11 +310,13 @@ async function main() {
     return;
   }
 
-  if (opts.withPowertools && !opts.selfOnly) {
+  if ((opts.withPowertools || info.patchPending) && !opts.selfOnly) {
     if (!opts.json) {
       console.log(`codex-for-agy 已是最新 (v${info.currentVersion})，正在检查上游 Agy Powertools 更新…`);
     }
     runPowertoolsUpdate(opts);
+    if (opts.json) process.stdout.write(`${JSON.stringify({ ...info, updated: false, patchPending: false, powertoolsUpdated: true, restartRequired: true })}\n`);
+    return;
   } else if (!opts.json) {
     console.log(`codex-for-agy 已是最新版本 (v${info.currentVersion})。如需单独检查/更新 Agy Powertools，请运行 codex-for-agy update --powertools-only`);
   }

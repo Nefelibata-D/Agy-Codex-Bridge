@@ -54,9 +54,10 @@ jobs:
           cp "$TARBALL" ../agy-for-codex-latest.tgz
           mv "$TARBALL" "../${TARBALL}"
 
-      - name: Pack codex-for-agy tarball
+      - name: Test and pack codex-for-agy tarball
         working-directory: codex-for-agy
         run: |
+          npm test
           npm pack
           TARBALL=$(ls codex-for-agy-*.tgz | head -n 1)
           cp "$TARBALL" ../codex-for-agy-latest.tgz
