@@ -1835,10 +1835,24 @@ index 152b485..97a82ff 100644
          h('div',{className:'pt-mod-pop-note'},text('第三方插件，安装前请先审阅仓库源码。','Third-party plugin. Review source before installing.')));
  
 diff --git a/lib/native-ui.js b/lib/native-ui.js
-index 172d07c..49f2419 100644
+index 172d07c..85d3293 100644
 --- a/lib/native-ui.js
 +++ b/lib/native-ui.js
-@@ -1751,6 +1751,8 @@
+@@ -239,6 +239,13 @@
+         emit();
+       }
+     };
++    // Refreshing an entry moves it to the end of the LRU map. A live iterator
++    // would keep visiting those reinserted keys and block the renderer.
++    const updateCachedWorkerLists = update => {
++      for (const [cid, prev] of [...externalWorkersByConv]) {
++        rememberExternalWorkersForConv(cid, { ...prev, ...update(prev) });
++      }
++    };
+     const getExternalWorkersForConv = convId => {
+       const cid = String(convId || '').trim();
+       if (!cid) return externalWorkersSnapshot;
+@@ -1751,6 +1758,8 @@
        if (method === 'beta.aiTest') return 25000;
        if (method === 'beta.aiListModels' || method === 'session.exportMarkdown') return 20000;
        if (['pricing.refresh', 'update.check', 'update.autoCheck', 'update.install'].includes(method)) return 18000;
@@ -1847,7 +1861,7 @@ index 172d07c..49f2419 100644
        if (method === 'external.workers.send' || method === 'external.workers.list' || method === 'office.ensureLoaded') return 15000;
        if (method === 'beta.predictIntent') return 12000;
        return 10000;
-@@ -5735,7 +5737,22 @@
+@@ -5735,7 +5744,22 @@
          });
        },
        getExternalWorkerDetail: sessionId => request('external.workers.detail', { sessionId: String(sessionId || '') }, 10000),
@@ -1870,7 +1884,22 @@ index 172d07c..49f2419 100644
        abortExternalWorker: sessionId => {
          const id = sessionId && typeof sessionId === 'object' ? String(sessionId.sessionId ?? '').trim() : String(sessionId ?? '').trim();
          return request('external.workers.abort', { sessionId: id }, 10000);
-@@ -5791,10 +5808,38 @@
+@@ -5754,13 +5778,7 @@
+                 const sid = String(w?.sessionId || '').trim();
+                 return Boolean(pid) || retainedIds.has(sid);
+               });
+-              for (const [cidKey, prev] of externalWorkersByConv) {
+-                if (!prev) continue;
+-                rememberExternalWorkersForConv(cidKey, {
+-                  ...prev,
+-                  recent: keepAfterUnattributedClear(prev.recent)
+-                });
+-              }
++              updateCachedWorkerLists(prev => ({ recent: keepAfterUnattributedClear(prev.recent) }));
+               if (externalWorkersSnapshot && typeof externalWorkersSnapshot === 'object') {
+                 const nextRecent = keepAfterUnattributedClear(externalWorkersSnapshot.recent || externalWorkersSnapshot.recentWorkers);
+                 externalWorkersSnapshot = { ...externalWorkersSnapshot, recent: nextRecent, recentWorkers: nextRecent };
+@@ -5791,10 +5809,34 @@
            return res;
          });
        },
@@ -1884,14 +1913,10 @@ index 172d07c..49f2419 100644
 +        return request('external.workers.delete', { sessionId: id, cascade }, 15000).then(res => {
 +          if (res?.ok !== false && id) {
 +            const dropId = list => (Array.isArray(list) ? list : []).filter(w => String(w?.sessionId || '') !== id);
-+            for (const [cidKey, prev] of externalWorkersByConv) {
-+              if (!prev) continue;
-+              rememberExternalWorkersForConv(cidKey, {
-+                ...prev,
-+                active: dropId(prev.active),
-+                recent: dropId(prev.recent)
-+              });
-+            }
++            updateCachedWorkerLists(prev => ({
++              active: dropId(prev.active),
++              recent: dropId(prev.recent)
++            }));
 +            if (externalWorkersSnapshot && typeof externalWorkersSnapshot === 'object') {
 +              const nextActive = dropId(externalWorkersSnapshot.active || externalWorkersSnapshot.activeWorkers);
 +              const nextRecent = dropId(externalWorkersSnapshot.recent || externalWorkersSnapshot.recentWorkers);
@@ -1912,7 +1937,7 @@ index 172d07c..49f2419 100644
        openExternalSubagent, closeExternalSubagent, activateAuxSubagentTab, deactivateAuxSubagentTab, isAuxSubagentSelected, auxSubagentMeta, setAuxSubagentMeta, expandExternalSubagentFullscreen, dockExternalSubagent, selectAuxSubagent, activeAuxSubagent, getAuxPaneWidth, setAuxPaneWidth, consumeRequestedExternalSubagent, externalReturnPath, returnFromPowertools,
        openNativeSettings, cancelAutoSwitch, openManagementTab, consumeRequestedTab, managementNavigationRevision:()=>managementNavigationRevision, isTurnRunning, navigateTurn:turn=>adapter.navigateTurn?.(turn),
        subscribe:listener=>{listeners.add(listener);return()=>listeners.delete(listener);}, revision:()=>revision });
-@@ -13368,7 +13413,16 @@
+@@ -13368,7 +13410,16 @@
          if (closed) return;
          closed = true;
          if (activeConvDeleteCleanup === cleanup) activeConvDeleteCleanup = null;
@@ -2462,3 +2487,69 @@ index 0000000..52e2816
 +    rmSync(dir, { recursive: true, force: true });
 +  }
 +});
+diff --git a/tests/native-ui.test.mjs b/tests/native-ui.test.mjs
+index 1cf0d6a..d011387 100644
+--- a/tests/native-ui.test.mjs
++++ b/tests/native-ui.test.mjs
+@@ -10093,6 +10093,61 @@ test('v2.18.0 native-host RPCs wire 4-protocol providers and full External Subag
+   }
+ });
+ 
++for (const operation of ['delete', 'clear unattributed']) {
++  test(`external worker ${operation} terminates with populated conversation caches`, async t => {
++    const p = page(true);
++    // Fail on a repeated key instead of hanging the test process in a synchronous loop.
++    p.context.Map = class extends Map {
++      *[Symbol.iterator]() {
++        const visited = new Set();
++        for (const entry of super[Symbol.iterator]()) {
++          assert.ok(!visited.has(entry[0]), `revisited cache key ${entry[0]}`);
++          visited.add(entry[0]);
++          yield entry;
++        }
++      }
++    };
++    const settings = { enabled: true, externalSubagents: true };
++    const active = [{ sessionId: 'running', parentConversationId: 'b', status: 'running' }];
++    const recent = [
++      { sessionId: 'first', parentConversationId: 'a', status: 'completed' },
++      { sessionId: 'second', parentConversationId: 'b', status: 'completed' },
++      { sessionId: 'legacy', status: 'completed' }
++    ];
++    let env;
++    p.context.__agyInitialSettings = settings;
++    p.context.__agyNativeAdapter.installPage = () => true;
++    p.context.__agyPanels = e => { env = e; return { Page: () => null, Sidebar: () => null, dispose() {} }; };
++    p.context.__agyPowertoolsHost = raw => {
++      const req = JSON.parse(raw);
++      const reply = req.method === 'settings.get' ? settings
++        : req.method === 'external.workers.status' ? { ok: true, active, recent }
++        : { ok: true };
++      queueMicrotask(() => p.context.__agyPowertoolsReceive(req.id, reply));
++    };
++    vm.runInContext(source, p.context);
++    t.after(() => p.context.__agyPowertools.dispose());
++    await new Promise(resolve => setImmediate(resolve));
++    await env.getExternalWorkerStatus();
++    for (const conversationId of ['a', 'b']) await env.getExternalWorkerStatus({ conversationId, includeUnscoped: true });
++    const ids = list => Array.from(list, w => w.sessionId);
++    const scoped = id => env.externalWorkersForConversation(id);
++    assert.deepEqual(ids(scoped('a').recent), ['first', 'legacy']);
++    if (operation === 'delete') {
++      await env.deleteExternalWorker('first', { cascade: false });
++      assert.deepEqual(ids(scoped('a').recent), ['legacy']);
++      assert.deepEqual(ids(scoped('b').recent), ['second', 'legacy']);
++      assert.deepEqual(ids(env.externalWorkers().recent), ['second', 'legacy']);
++    } else {
++      await env.clearExternalWorkers({ unattributedOnly: true });
++      assert.deepEqual(ids(scoped('a').recent), ['first']);
++      assert.deepEqual(ids(scoped('b').recent), ['second']);
++      assert.deepEqual(ids(env.externalWorkers().recent), ['first', 'second']);
++    }
++    assert.deepEqual(ids(scoped('b').active), ['running']);
++  });
++}
++
+ test('v2.18.0 native-ui env exposes External Subagents RPC & navigation helpers with expected defaults and timeouts', async () => {
+   const p = page(true);
+   p.context.location.pathname = '/c/conv-origin-42';
