@@ -140,7 +140,7 @@ async function processRequest(msg) {
         result: {
           protocolVersion: params?.protocolVersion || '2024-11-05',
           capabilities: { tools: {} },
-          serverInfo: { name: 'parent-bridge', version: '1.1.3' }
+          serverInfo: { name: 'parent-bridge', version: '1.1.4' }
         }
       });
     } else if (method === 'ping') {
