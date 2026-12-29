@@ -220,20 +220,20 @@
       height: 24px;
       padding: 0 8px;
       border-radius: 6px;
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      background: rgba(255, 255, 255, 0.06);
-      color: var(--color-text, var(--wb-text-primary, #fff));
+      border: 1px solid var(--color-border);
+      background: var(--color-surface-secondary);
+      color: var(--color-text);
       font-size: 11.5px;
       font-weight: 500;
       cursor: pointer;
     }
     #${BAR_ID} .agy-pill-act-btn:hover {
-      background: rgba(255, 255, 255, 0.14);
+      background: var(--color-background-secondary-ghost-hover);
     }
     #${BAR_ID} .agy-pill-act-btn.allow {
       border-color: rgba(245, 183, 49, 0.5);
       background: rgba(245, 183, 49, 0.18);
-      color: #fcd34d;
+      color: light-dark(#754300, #fcd34d);
     }
     #${BAR_ID} .agy-pill-act-btn.allow:hover {
       background: rgba(245, 183, 49, 0.28);
@@ -280,9 +280,11 @@
       max-width: calc(100vw - 32px);
       padding: 10px 8px 8px;
       border-radius: 14px;
-      background: var(--agy-sampled-elevated-bg, #18191c);
-      border: 1px solid rgba(255, 255, 255, 0.11);
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+      /* The composer bar lives outside the sidebar overlay. */
+      background: var(--color-surface-elevated-secondary);
+      color: var(--color-text);
+      border: 1px solid var(--color-border);
+      box-shadow: var(--shadow-popover-overlay);
       z-index: 80;
     }
     #${BAR_ID}[data-open="true"] .agy-pill-pop {
@@ -315,7 +317,7 @@
       cursor: pointer;
     }
     #${BAR_ID} .agy-pill-row:hover {
-      background: rgba(255, 255, 255, 0.06);
+      background: var(--color-background-secondary-ghost-hover);
     }
     #${BAR_ID} .agy-pill-dot {
       width: 7px;
